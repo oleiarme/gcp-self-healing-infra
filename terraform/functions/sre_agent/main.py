@@ -31,6 +31,8 @@ import logging
 import threading
 from typing import Any
 
+import functions_framework
+
 try:
     from .alerts import parse_alert
     from .context import (
@@ -127,6 +129,10 @@ def _incident_state(incident) -> str:
     return state.lower() if isinstance(state, str) else ""
 
 
+# Without this decorator the runtime calls the legacy form
+# sre_agent(data, context) and every Pub/Sub delivery fails with
+# TypeError (HTTP 500, endless retries).
+@functions_framework.cloud_event
 def sre_agent(cloud_event: Any) -> str:
     """Entry-point for Cloud Function Gen2 triggered by Pub/Sub.
 
