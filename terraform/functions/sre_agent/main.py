@@ -42,6 +42,7 @@ try:
         truncate_context,
     )
     from .llm import analyze_with_llm
+    from .logsetup import setup_logging
     from .notify import (
         notify_telegram,
         notify_telegram_brief,
@@ -68,6 +69,7 @@ except ImportError:
         truncate_context,
     )
     from llm import analyze_with_llm  # type: ignore[no-redef]
+    from logsetup import setup_logging  # type: ignore[no-redef]
     from notify import (  # type: ignore[no-redef]
         notify_telegram,
         notify_telegram_brief,
@@ -85,6 +87,7 @@ except ImportError:
         today_cost_usd,
     )
 
+setup_logging()
 logger = logging.getLogger(__name__)
 
 
@@ -163,6 +166,7 @@ def sre_agent(cloud_event: Any) -> str:
     payload = _extract_payload(cloud_event)
     incident = parse_alert(payload)
     if incident is None:
+        logger.warning("Alert payload not recognized", extra={"event": "bad_payload"})
         return "bad_payload"
 
     # ─── Structured log: event=invocation (Req 7.3) ───────────────────
