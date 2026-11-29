@@ -4,9 +4,12 @@ on:
   push:
     branches: [ main, infra-rewrite-experiment, experiment-new ]
 
+# Never cancel a running deploy: a cancel can cut terraform apply or the
+# start/stop-VM steps in half. A newer push waits for the running deploy;
+# GitHub keeps only the newest waiting run (older waiting ones are cancelled).
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   terraform:
