@@ -50,10 +50,9 @@ resource "google_pubsub_topic" "sre_incidents" {
   message_retention_duration = "86400s" # 1 day retention
 }
 
-resource "google_pubsub_topic" "sre_incidents_dlq" {
-  name    = "sre-incidents-dlq"
-  project = var.project_id
-}
+# No dead-letter topic: google_cloudfunctions2_function.event_trigger
+# (provider 6.50) cannot attach one to the Eventarc subscription, and the
+# 24 h retention above already caps retries. Removed 2026-11-29.
 
 # Notification channel for alert policies → SRE agent via Pub/Sub
 resource "google_monitoring_notification_channel" "sre_agent_pubsub" {
