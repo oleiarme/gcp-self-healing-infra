@@ -224,11 +224,13 @@ class TestDedup:
              patch("sre_agent.main.redact_signals", return_value=[]), \
              patch("sre_agent.main.truncate_context", return_value=[]), \
              patch("sre_agent.main.today_cost_usd", return_value=0.0), \
+             patch("sre_agent.main.today_llm_diagnoses", return_value=0), \
              patch("sre_agent.main.analyze_with_llm", return_value=_make_diagnosis()), \
              patch("sre_agent.main.notify_telegram"), \
              patch("sre_agent.main.persist_diagnosis"):
             mock_settings.enabled = True
             mock_settings.llm_budget_usd_per_day = 2.0
+            mock_settings.llm_max_diagnoses_per_day = 1
             mock_settings.bootstrap_grace_seconds = 1800
             mock_settings.processing_timeout_seconds = 240
             from sre_agent.main import sre_agent
@@ -293,11 +295,13 @@ class TestSuppression:
              patch("sre_agent.main.redact_signals", return_value=[]), \
              patch("sre_agent.main.truncate_context", return_value=[]), \
              patch("sre_agent.main.today_cost_usd", return_value=0.0), \
+             patch("sre_agent.main.today_llm_diagnoses", return_value=0), \
              patch("sre_agent.main.analyze_with_llm", return_value=_make_diagnosis()), \
              patch("sre_agent.main.notify_telegram"), \
              patch("sre_agent.main.persist_diagnosis"):
             mock_settings.enabled = True
             mock_settings.llm_budget_usd_per_day = 2.0
+            mock_settings.llm_max_diagnoses_per_day = 1
             mock_settings.bootstrap_grace_seconds = 1800
             mock_settings.processing_timeout_seconds = 240
             from sre_agent.main import sre_agent
@@ -320,11 +324,13 @@ class TestSuppression:
              patch("sre_agent.main.redact_signals", return_value=[]), \
              patch("sre_agent.main.truncate_context", return_value=[]), \
              patch("sre_agent.main.today_cost_usd", return_value=0.0), \
+             patch("sre_agent.main.today_llm_diagnoses", return_value=0), \
              patch("sre_agent.main.analyze_with_llm", return_value=_make_diagnosis()), \
              patch("sre_agent.main.notify_telegram"), \
              patch("sre_agent.main.persist_diagnosis"):
             mock_settings.enabled = True
             mock_settings.llm_budget_usd_per_day = 2.0
+            mock_settings.llm_max_diagnoses_per_day = 1
             mock_settings.bootstrap_grace_seconds = 1800
             mock_settings.processing_timeout_seconds = 240
             from sre_agent.main import sre_agent
@@ -372,11 +378,13 @@ class TestBudgetExhausted:
              patch("sre_agent.main.redact_signals", return_value=[]), \
              patch("sre_agent.main.truncate_context", return_value=[]), \
              patch("sre_agent.main.today_cost_usd", return_value=2.50), \
+             patch("sre_agent.main.today_llm_diagnoses", return_value=0), \
              patch("sre_agent.main.rule_based_diagnose", return_value=diagnosis) as mock_rule, \
              patch("sre_agent.main.notify_telegram") as mock_notify, \
              patch("sre_agent.main.persist_diagnosis") as mock_persist:
             mock_settings.enabled = True
             mock_settings.llm_budget_usd_per_day = 2.0
+            mock_settings.llm_max_diagnoses_per_day = 1
             mock_settings.bootstrap_grace_seconds = 1800
             mock_settings.processing_timeout_seconds = 240
             from sre_agent.main import sre_agent
@@ -408,12 +416,14 @@ class TestLLMFailure:
              patch("sre_agent.main.redact_signals", return_value=[]), \
              patch("sre_agent.main.truncate_context", return_value=[]), \
              patch("sre_agent.main.today_cost_usd", return_value=0.0), \
+             patch("sre_agent.main.today_llm_diagnoses", return_value=0), \
              patch("sre_agent.main.analyze_with_llm", side_effect=Exception("API timeout")), \
              patch("sre_agent.main.rule_based_diagnose", return_value=diagnosis) as mock_rule, \
              patch("sre_agent.main.notify_telegram") as mock_notify, \
              patch("sre_agent.main.persist_diagnosis") as mock_persist:
             mock_settings.enabled = True
             mock_settings.llm_budget_usd_per_day = 2.0
+            mock_settings.llm_max_diagnoses_per_day = 1
             mock_settings.bootstrap_grace_seconds = 1800
             mock_settings.processing_timeout_seconds = 240
             from sre_agent.main import sre_agent
@@ -446,11 +456,13 @@ class TestHappyPath:
              patch("sre_agent.main.redact_signals", return_value=signals), \
              patch("sre_agent.main.truncate_context", return_value=signals), \
              patch("sre_agent.main.today_cost_usd", return_value=0.5), \
+             patch("sre_agent.main.today_llm_diagnoses", return_value=0), \
              patch("sre_agent.main.analyze_with_llm", return_value=diagnosis), \
              patch("sre_agent.main.notify_telegram") as mock_notify, \
              patch("sre_agent.main.persist_diagnosis") as mock_persist:
             mock_settings.enabled = True
             mock_settings.llm_budget_usd_per_day = 2.0
+            mock_settings.llm_max_diagnoses_per_day = 1
             mock_settings.bootstrap_grace_seconds = 1800
             mock_settings.processing_timeout_seconds = 240
             from sre_agent.main import sre_agent
@@ -475,11 +487,13 @@ class TestHappyPath:
              patch("sre_agent.main.redact_signals", return_value=[]), \
              patch("sre_agent.main.truncate_context", return_value=[]), \
              patch("sre_agent.main.today_cost_usd", return_value=0.0), \
+             patch("sre_agent.main.today_llm_diagnoses", return_value=0), \
              patch("sre_agent.main.analyze_with_llm", return_value=diagnosis), \
              patch("sre_agent.main.notify_telegram") as mock_notify, \
              patch("sre_agent.main.persist_diagnosis") as mock_persist:
             mock_settings.enabled = True
             mock_settings.llm_budget_usd_per_day = 2.0
+            mock_settings.llm_max_diagnoses_per_day = 1
             mock_settings.bootstrap_grace_seconds = 1800
             mock_settings.processing_timeout_seconds = 240
             from sre_agent.main import sre_agent
@@ -516,6 +530,7 @@ class TestProcessingTimeout:
              patch("sre_agent.main.persist_diagnosis") as mock_persist:
             mock_settings.enabled = True
             mock_settings.llm_budget_usd_per_day = 2.0
+            mock_settings.llm_max_diagnoses_per_day = 1
             mock_settings.bootstrap_grace_seconds = 1800
             mock_settings.processing_timeout_seconds = 0.1  # Very short timeout
 
@@ -620,11 +635,13 @@ class TestMarkSeenCalledCorrectly:
              patch("sre_agent.main.redact_signals", return_value=[]), \
              patch("sre_agent.main.truncate_context", return_value=[]), \
              patch("sre_agent.main.today_cost_usd", return_value=0.0), \
+             patch("sre_agent.main.today_llm_diagnoses", return_value=0), \
              patch("sre_agent.main.analyze_with_llm", return_value=_make_diagnosis()), \
              patch("sre_agent.main.notify_telegram"), \
              patch("sre_agent.main.persist_diagnosis"):
             mock_settings.enabled = True
             mock_settings.llm_budget_usd_per_day = 2.0
+            mock_settings.llm_max_diagnoses_per_day = 1
             mock_settings.bootstrap_grace_seconds = 1800
             mock_settings.processing_timeout_seconds = 240
             from sre_agent.main import sre_agent

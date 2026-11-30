@@ -248,10 +248,12 @@ resource "google_cloudfunctions2_function" "sre_agent" {
       SRE_AGENT_ENABLED = "true"
 
       # LLM configuration
-      LLM_PROVIDER           = "gemini"
-      LLM_MODEL              = "gemini-1.5-flash-002"
-      LLM_BUDGET_USD_PER_DAY = "2.00"
-      LLM_TIMEOUT_SECONDS    = "45"
+      # gemini-1.5-flash-002 was retired by Google on 2025-09-24.
+      LLM_PROVIDER              = "gemini"
+      LLM_MODEL                 = "gemini-2.5-flash-lite"
+      LLM_BUDGET_USD_PER_DAY    = "0.10"
+      LLM_MAX_DIAGNOSES_PER_DAY = "1"
+      LLM_TIMEOUT_SECONDS       = "45"
 
       # Telegram
       TG_CHAT_ID = var.telegram_chat_id

@@ -162,6 +162,38 @@ def today_cost_usd() -> float:
         return settings.llm_budget_usd_per_day
 
 
+def today_llm_diagnoses() -> int:
+    """Count today's (UTC) diagnoses made by an LLM, not by the rule engine.
+
+    On Firestore error, returns the daily limit (conservative, like
+    today_cost_usd) so the agent falls back to the free rule-based path.
+    """
+    try:
+        db = _get_db()
+        now = _utcnow()
+        day_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
+        day_end = day_start + timedelta(days=1)
+
+        query = (
+            db.collection("diagnoses")
+            .where("created_at", ">=", day_start)
+            .where("created_at", "<", day_end)
+        )
+        return sum(
+            1
+            for doc in query.stream()
+            if not str(doc.to_dict().get("model", "")).startswith("rule-based")
+        )
+
+    except Exception as exc:
+        log.warning(
+            "event=firestore_unavailable operation=llm_count_check error=%s",
+            str(exc),
+            exc_info=True,
+        )
+        return settings.llm_max_diagnoses_per_day
+
+
 # ---------------------------------------------------------------------------
 # Persistence (Req 4.1, 10.1)
 # ---------------------------------------------------------------------------

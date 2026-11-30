@@ -106,12 +106,14 @@ class TestBudgetEnforcement:
              patch("sre_agent.main.redact_signals", return_value=[]), \
              patch("sre_agent.main.truncate_context", return_value=[]), \
              patch("sre_agent.main.today_cost_usd", return_value=effective_cost), \
+             patch("sre_agent.main.today_llm_diagnoses", return_value=0), \
              patch("sre_agent.main.analyze_with_llm") as mock_llm, \
              patch("sre_agent.main.rule_based_diagnose", return_value=rule_diagnosis), \
              patch("sre_agent.main.notify_telegram") as mock_notify, \
              patch("sre_agent.main.persist_diagnosis"):
             mock_settings.enabled = True
             mock_settings.llm_budget_usd_per_day = budget
+            mock_settings.llm_max_diagnoses_per_day = 1
             mock_settings.bootstrap_grace_seconds = 1800
             mock_settings.processing_timeout_seconds = 240
 
@@ -174,12 +176,14 @@ class TestBudgetEnforcement:
              patch("sre_agent.main.redact_signals", return_value=[]), \
              patch("sre_agent.main.truncate_context", return_value=[]), \
              patch("sre_agent.main.today_cost_usd", return_value=effective_cost), \
+             patch("sre_agent.main.today_llm_diagnoses", return_value=0), \
              patch("sre_agent.main.analyze_with_llm", return_value=llm_diagnosis) as mock_llm, \
              patch("sre_agent.main.rule_based_diagnose") as mock_rule, \
              patch("sre_agent.main.notify_telegram") as mock_notify, \
              patch("sre_agent.main.persist_diagnosis"):
             mock_settings.enabled = True
             mock_settings.llm_budget_usd_per_day = budget
+            mock_settings.llm_max_diagnoses_per_day = 1
             mock_settings.bootstrap_grace_seconds = 1800
             mock_settings.processing_timeout_seconds = 240
 
@@ -228,12 +232,14 @@ class TestBudgetEnforcement:
              patch("sre_agent.main.redact_signals", return_value=[]), \
              patch("sre_agent.main.truncate_context", return_value=[]), \
              patch("sre_agent.main.today_cost_usd", return_value=cost_at_boundary), \
+             patch("sre_agent.main.today_llm_diagnoses", return_value=0), \
              patch("sre_agent.main.analyze_with_llm") as mock_llm, \
              patch("sre_agent.main.rule_based_diagnose", return_value=rule_diagnosis), \
              patch("sre_agent.main.notify_telegram") as mock_notify, \
              patch("sre_agent.main.persist_diagnosis"):
             mock_settings.enabled = True
             mock_settings.llm_budget_usd_per_day = budget
+            mock_settings.llm_max_diagnoses_per_day = 1
             mock_settings.bootstrap_grace_seconds = 1800
             mock_settings.processing_timeout_seconds = 240
 
@@ -249,3 +255,50 @@ class TestBudgetEnforcement:
             notify_call_args = mock_notify.call_args
             diag_arg = notify_call_args[0][1]
             assert diag_arg.hypothesis.startswith("[budget exhausted]")
+
+
+# --- Daily LLM diagnosis limit (2026-11-30) ---
+
+
+@pytest.mark.parametrize("used_today, llm_expected", [(0, True), (1, False), (5, False)])
+def test_daily_llm_limit(used_today, llm_expected):
+    """With LLM_MAX_DIAGNOSES_PER_DAY=1 only the first incident of the UTC
+    day reaches the LLM; later ones still get a Telegram diagnosis from the
+    free rule engine, marked [daily LLM limit]."""
+    incident = _make_incident()
+    rule_diagnosis = _make_rule_based_diagnosis()
+    llm_diagnosis = _make_rule_based_diagnosis()
+    llm_diagnosis.model = "gemini-2.5-flash-lite"
+
+    with patch("sre_agent.main.settings") as mock_settings, \
+         patch("sre_agent.main.parse_alert", return_value=incident), \
+         patch("sre_agent.main.is_duplicate", return_value=False), \
+         patch("sre_agent.main.mark_seen"), \
+         patch("sre_agent.main.is_live_migration_in_window", return_value=False), \
+         patch("sre_agent.main.instance_age_seconds_cached", return_value=5000), \
+         patch("sre_agent.main.find_or_create_incident_window", return_value=("corr-001", False)), \
+         patch("sre_agent.main.gather_context", return_value=([], {})), \
+         patch("sre_agent.main.redact_signals", return_value=[]), \
+         patch("sre_agent.main.truncate_context", return_value=[]), \
+         patch("sre_agent.main.today_cost_usd", return_value=0.0), \
+         patch("sre_agent.main.today_llm_diagnoses", return_value=used_today), \
+         patch("sre_agent.main.analyze_with_llm", return_value=llm_diagnosis) as mock_llm, \
+         patch("sre_agent.main.rule_based_diagnose", return_value=rule_diagnosis), \
+         patch("sre_agent.main.notify_telegram") as mock_notify, \
+         patch("sre_agent.main.persist_diagnosis"):
+        mock_settings.enabled = True
+        mock_settings.llm_budget_usd_per_day = 0.10
+        mock_settings.llm_max_diagnoses_per_day = 1
+        mock_settings.bootstrap_grace_seconds = 1800
+        mock_settings.processing_timeout_seconds = 240
+
+        from sre_agent.main import sre_agent
+
+        assert sre_agent(_make_cloud_event()) == "ok"
+
+    assert mock_llm.called is llm_expected
+    sent = mock_notify.call_args[0][1]
+    if llm_expected:
+        assert sent.model == "gemini-2.5-flash-lite"
+    else:
+        assert sent.hypothesis.startswith("[daily LLM limit]")

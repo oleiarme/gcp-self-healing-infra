@@ -60,9 +60,14 @@ class TestSettingsDefaults:
         assert s.cross_kind_correlation_window_sec == 180
 
     def test_llm_budget_usd_per_day_default(self):
-        """Req 4.2: LLM_BUDGET_USD_PER_DAY defaults to 2.00."""
+        """Req 4.2: LLM_BUDGET_USD_PER_DAY defaults to 0.10 (cut 2026-11-30)."""
         s = self._make_settings()
-        assert s.llm_budget_usd_per_day == 2.00
+        assert s.llm_budget_usd_per_day == 0.10
+
+    def test_llm_max_diagnoses_per_day_default(self):
+        """Only one LLM diagnosis per UTC day unless overridden."""
+        s = self._make_settings()
+        assert s.llm_max_diagnoses_per_day == 1
 
     def test_llm_provider_default(self):
         """Req 13.1: LLM_PROVIDER defaults to 'gemini'."""
