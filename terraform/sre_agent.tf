@@ -775,16 +775,22 @@ resource "google_logging_metric" "sre_agent_compute_api_calls" {
   }
 }
 
-# Meta-alert: SRE agent health degraded (diagnosis_failed > 5 in 60 min)
+# Meta-alert: SRE agent health degraded (HTTP 5xx > 5 in 60 min)
+#
+# Counts failed deliveries from the Cloud Run request metric, not a log
+# event: the old condition counted event="diagnosis_failed", which no code
+# writes, so it never fired while the agent returned 500 for 30 days
+# (docs/postmortems/2026-11-30-sre-agent-silent.md). One broken message
+# gives 10+ failed redeliveries per hour, so the threshold trips fast.
 resource "google_monitoring_alert_policy" "sre_agent_health_degraded" {
-  display_name = "SRE agent health degraded (diagnosis failures)"
+  display_name = "SRE agent health degraded (HTTP 5xx)"
   combiner     = "OR"
   severity     = "WARNING"
 
   conditions {
-    display_name = "diagnosis_failed > 5 in 60 min rolling window"
+    display_name = "sre-agent HTTP 5xx > 5 in 60 min"
     condition_threshold {
-      filter          = "metric.type=\"logging.googleapis.com/user/sre_agent/diagnosis_failed_total\" resource.type=\"cloud_run_revision\""
+      filter          = "metric.type=\"run.googleapis.com/request_count\" resource.type=\"cloud_run_revision\" resource.labels.service_name=\"${google_cloudfunctions2_function.sre_agent.name}\" metric.labels.response_code_class=\"5xx\""
       comparison      = "COMPARISON_GT"
       threshold_value = 5
       duration        = "0s"
@@ -799,18 +805,16 @@ resource "google_monitoring_alert_policy" "sre_agent_health_degraded" {
     }
   }
 
-  # Route to both SRE agent channel and human notification channels
-  notification_channels = concat(
-    [google_monitoring_notification_channel.sre_agent_pubsub.id],
-    local.all_notification_channels,
-  )
+  # Humans only: a failing agent cannot diagnose its own failure (it would
+  # drop this alert as bad_payload — it has no sre_kind label).
+  notification_channels = local.all_notification_channels
 
   alert_strategy {
     auto_close = "3600s"
   }
 
   documentation {
-    content   = "SRE agent has failed to produce a diagnosis more than 5 times in the last hour. Check LLM provider availability, API key validity, and Cloud Function logs."
+    content   = "sre-agent answered HTTP 5xx more than 5 times in the last hour; Pub/Sub keeps redelivering the failing message for 24 h. Read the traceback: Logs Explorer, `resource.labels.service_name=\"sre-agent\" severity>=ERROR`. Runbook §10."
     mime_type = "text/markdown"
   }
 }
