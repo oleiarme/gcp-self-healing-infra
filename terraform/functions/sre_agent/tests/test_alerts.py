@@ -260,3 +260,46 @@ class TestRegistryPattern:
         """Each handler in the registry is callable."""
         for name, handler in KIND_HANDLERS.items():
             assert callable(handler), f"Handler for '{name}' is not callable"
+
+
+# --- Tests: real Cloud Monitoring payloads (policy display name + user labels) ---
+
+
+class TestRealPolicyPayload:
+    """Cloud Monitoring puts the policy *display name* in policy_name and the
+    policy user labels in policy_user_labels. Until 2026-11-30 the agent only
+    looked at policy_name, so every real alert (e.g. 09:05 "n8n unreachable
+    from internet (deep healthcheck)") was dropped as bad_payload."""
+
+    def test_display_name_with_sre_kind_label_is_recognized(self):
+        payload = _make_payload(
+            policy_name="n8n unreachable from internet (deep healthcheck)",
+            extra_fields={"policy_user_labels": {
+                "sre_kind": "external_unreachable", "nightly_snooze": "fast"}},
+        )
+        incident = parse_alert(payload)
+        assert incident is not None
+        assert incident.kind == "external_unreachable"
+        assert incident.severity == "critical"
+
+    def test_display_name_without_label_is_not_guessed(self):
+        payload = _make_payload(policy_name="VM CPU > 85% for 3m")
+        assert parse_alert(payload) is None
+
+    def test_unknown_sre_kind_label_falls_back_to_policy_name(self):
+        payload = _make_payload(
+            policy_name="vm_cpu_high",
+            extra_fields={"policy_user_labels": {"sre_kind": "no_such_kind"}},
+        )
+        assert parse_alert(payload).kind == "cpu"
+
+    def test_terraform_sre_kind_labels_match_registry(self):
+        """Every sre_kind label in sre_agent.tf is a registry key, and every
+        registry key has a policy that sends it — catches drift either way."""
+        import os
+        import re
+
+        tf = os.path.join(os.path.dirname(__file__), "..", "..", "..", "sre_agent.tf")
+        with open(tf, encoding="utf-8") as f:
+            labels = set(re.findall(r'sre_kind\s*=\s*"([^"]+)"', f.read()))
+        assert labels == set(KIND_HANDLERS)
