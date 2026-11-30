@@ -140,7 +140,13 @@ def parse_alert(payload: Any) -> "Incident | None":
         return None
 
     # --- Dispatch via registry (Req 1.8) ---
-    handler = KIND_HANDLERS.get(policy_name)
+    # Cloud Monitoring sends the policy display name in policy_name
+    # ("VM CPU > 85% for 3m"), never a registry key, so real alerts carry
+    # the key in the policy user label sre_kind (terraform/sre_agent.tf).
+    # policy_name stays as fallback for payloads that already use the key.
+    user_labels = incident_data.get("policy_user_labels")
+    sre_kind = user_labels.get("sre_kind") if isinstance(user_labels, dict) else None
+    handler = KIND_HANDLERS.get(sre_kind) or KIND_HANDLERS.get(policy_name)
     if handler is None:
         return None
 
