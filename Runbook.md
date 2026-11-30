@@ -639,6 +639,10 @@ gcloud logging read \
 | Firestore permission issues | `google.api_core.exceptions.PermissionDenied` in logs | Verify SRE Agent service account has `roles/datastore.user` role |
 | LLM daily budget exceeded | Telegram message prefixed with `[budget exhausted]` | Wait for daily budget reset or increase `LLM_BUDGET_USD_PER_DAY` in Terraform variables |
 | Kill-switch active | Cloud Function logs show status `disabled` on invocation | Verify if `SRE_AGENT_ENABLED` env variable is set to `false`. Set to `true` to enable. |
+| Daily LLM limit reached | Telegram message prefixed with `[daily LLM limit]`; log `event=llm_daily_limit` | Expected: only the first incident of the UTC day gets an LLM diagnosis (`LLM_MAX_DIAGNOSES_PER_DAY`). |
+| Agent returns HTTP 500, Pub/Sub keeps redelivering | `sre-agent` request log full of `500`; traceback in stdout | Read the traceback (`severity>=ERROR`). Payload-format bugs: compare with the [notification schema](https://cloud.google.com/monitoring/support/notification-options) and `tests/fixtures_cloud_monitoring.py`. See post-mortem 2026-11-30. |
+| Every alert logged as `bad_payload` | log `event=bad_payload` for real alerts | The alert policy has no `user_labels.sre_kind`, or its value is not a `KIND_HANDLERS` key (`alerts.py`). |
+| `/healthz/deep` 404 `Cannot GET` from outside | uptime check "n8n /healthz/deep" at 0 % | Cloudflare tunnel `n8n` → Routes: `^/healthz/deep$` → `http://healthz-sidecar:8080` must be **above** the catch-all `http://n8n:5678`. Routes live in Cloudflare, not in this repo. |
 
 ### Resolution
 
