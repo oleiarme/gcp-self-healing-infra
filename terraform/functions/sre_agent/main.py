@@ -58,6 +58,7 @@ try:
         persist_diagnosis,
         persist_diagnosis_skipped,
         today_cost_usd,
+        today_llm_diagnoses,
     )
 except ImportError:
     # Cloud Functions Gen2 runs main.py as top-level script (no package context)
@@ -85,6 +86,7 @@ except ImportError:
         persist_diagnosis,
         persist_diagnosis_skipped,
         today_cost_usd,
+        today_llm_diagnoses,
     )
 
 setup_logging()
@@ -328,6 +330,20 @@ def _gather_and_analyze(incident, correlation_id: str | None):
         )
         diagnosis = rule_based_diagnose(incident, signals)
         diagnosis.hypothesis = f"[budget exhausted] {diagnosis.hypothesis}"
+        return diagnosis
+
+    # Daily LLM limit: only the first N incidents of the UTC day get an LLM
+    # diagnosis; the rest get the free rule-based one.
+    if today_llm_diagnoses() >= settings.llm_max_diagnoses_per_day:
+        logger.info(
+            "Daily LLM diagnosis limit reached, using rule-based fallback",
+            extra={
+                "event": "llm_daily_limit",
+                "incident_id": incident.id,
+            },
+        )
+        diagnosis = rule_based_diagnose(incident, signals)
+        diagnosis.hypothesis = f"[daily LLM limit] {diagnosis.hypothesis}"
         return diagnosis
 
     # LLM call with fallback (Req 6.4)

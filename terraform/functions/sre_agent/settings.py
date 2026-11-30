@@ -45,8 +45,11 @@ class Settings(BaseSettings):
 
     # ─── LLM (Req 4.2, 13.1, 13.2, 11.4) ────────────────────────────
     llm_provider: Literal["gemini", "claude", "openai"] = "gemini"
-    llm_model: str = "gemini-1.5-flash-002"
-    llm_budget_usd_per_day: float = 2.00
+    llm_model: str = "gemini-2.5-flash-lite"
+    llm_budget_usd_per_day: float = 0.10
+    # Only the first N incidents of a UTC day get an LLM diagnosis; the rest
+    # get the free rule-based one (still sent to Telegram).
+    llm_max_diagnoses_per_day: int = 1
     llm_api_key: str = ""  # from Secret Manager via secret_environment_variables
     llm_timeout_seconds: int = 45
 

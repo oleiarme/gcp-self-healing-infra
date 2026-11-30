@@ -95,12 +95,14 @@ class TestE2EHappyPath:
              patch("sre_agent.main.redact_signals", return_value=signals) as mock_redact, \
              patch("sre_agent.main.truncate_context", return_value=signals) as mock_truncate, \
              patch("sre_agent.main.today_cost_usd", return_value=0.50), \
+             patch("sre_agent.main.today_llm_diagnoses", return_value=0), \
              patch("sre_agent.main.analyze_with_llm", return_value=diagnosis) as mock_llm, \
              patch("sre_agent.main.notify_telegram") as mock_notify, \
              patch("sre_agent.main.persist_diagnosis") as mock_persist:
 
             mock_settings.enabled = True
             mock_settings.llm_budget_usd_per_day = 2.0
+            mock_settings.llm_max_diagnoses_per_day = 1
             mock_settings.bootstrap_grace_seconds = 1800
             mock_settings.processing_timeout_seconds = 240
 
@@ -268,6 +270,7 @@ class TestE2EBudgetExhaustedPath:
              patch("sre_agent.main.redact_signals", return_value=[]), \
              patch("sre_agent.main.truncate_context", return_value=[]), \
              patch("sre_agent.main.today_cost_usd", return_value=5.0), \
+             patch("sre_agent.main.today_llm_diagnoses", return_value=0), \
              patch("sre_agent.main.rule_based_diagnose", return_value=rule_diagnosis) as mock_rule, \
              patch("sre_agent.main.analyze_with_llm") as mock_llm, \
              patch("sre_agent.main.notify_telegram") as mock_notify, \
@@ -275,6 +278,7 @@ class TestE2EBudgetExhaustedPath:
 
             mock_settings.enabled = True
             mock_settings.llm_budget_usd_per_day = 2.0
+            mock_settings.llm_max_diagnoses_per_day = 1
             mock_settings.bootstrap_grace_seconds = 1800
             mock_settings.processing_timeout_seconds = 240
 
@@ -324,6 +328,7 @@ class TestE2ELLMFailurePath:
              patch("sre_agent.main.redact_signals", return_value=_make_signals()), \
              patch("sre_agent.main.truncate_context", return_value=_make_signals()), \
              patch("sre_agent.main.today_cost_usd", return_value=0.0), \
+             patch("sre_agent.main.today_llm_diagnoses", return_value=0), \
              patch("sre_agent.main.analyze_with_llm", side_effect=ConnectionError("Gemini API unreachable")), \
              patch("sre_agent.main.rule_based_diagnose", return_value=rule_diagnosis) as mock_rule, \
              patch("sre_agent.main.notify_telegram") as mock_notify, \
@@ -331,6 +336,7 @@ class TestE2ELLMFailurePath:
 
             mock_settings.enabled = True
             mock_settings.llm_budget_usd_per_day = 2.0
+            mock_settings.llm_max_diagnoses_per_day = 1
             mock_settings.bootstrap_grace_seconds = 1800
             mock_settings.processing_timeout_seconds = 240
 

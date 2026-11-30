@@ -238,8 +238,10 @@ class TestTodayCostUsd:
         )
 
         # Should return budget value to trigger rule-based fallback
+        from sre_agent.settings import settings
+
         result = today_cost_usd()
-        assert result >= 2.0  # At least the default budget
+        assert result >= settings.llm_budget_usd_per_day  # forces rule-based fallback
 
 
 # --- Tests: persist_diagnosis ---
@@ -346,3 +348,35 @@ class TestPersistDiagnosisSkipped:
         incident = _make_incident()
         # Should not raise
         persist_diagnosis_skipped(incident, reason="bootstrap_grace")
+
+
+# --- Tests: today_llm_diagnoses ---
+
+
+class TestTodayLlmDiagnoses:
+    """Daily LLM limit (2026-11-30): only LLM-made diagnoses count toward
+    LLM_MAX_DIAGNOSES_PER_DAY; free rule-based ones (fallbacks, the rest of
+    the day) must not use up the daily slot."""
+
+    @patch("sre_agent.store._get_db")
+    def test_counts_only_llm_diagnoses(self, mock_get_db):
+        from sre_agent.store import today_llm_diagnoses
+
+        docs = []
+        for model in ("gemini-2.5-flash-lite", "rule-based-v1", "rule-based-v1"):
+            d = MagicMock()
+            d.to_dict.return_value = {"model": model, "cost_usd": 0.0}
+            docs.append(d)
+        mock_db = MagicMock()
+        mock_get_db.return_value = mock_db
+        mock_db.collection.return_value.where.return_value.where.return_value.stream.return_value = iter(docs)
+
+        assert today_llm_diagnoses() == 1
+
+    @patch("sre_agent.store._get_db", side_effect=RuntimeError("firestore down"))
+    def test_firestore_error_returns_limit(self, _mock_get_db):
+        """Unknown count must not unlock LLM spending."""
+        from sre_agent.settings import settings
+        from sre_agent.store import today_llm_diagnoses
+
+        assert today_llm_diagnoses() >= settings.llm_max_diagnoses_per_day
