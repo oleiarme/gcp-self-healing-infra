@@ -1,0 +1,42 @@
+# Published application routes of the Cloudflare tunnel "n8n".
+#
+# Source of truth for what is configured by hand in the Cloudflare dashboard:
+#   Networking -> Tunnels -> n8n -> Routes
+# The dashboard is NOT managed by Terraform (no Cloudflare API token in this
+# repo). When you change a route there, change this file in the same PR, and
+# the other way round. Order matters: Cloudflare matches routes top to bottom
+# and the first match wins, so path-specific routes go above the catch-all.
+#
+# Checked by scripts/check-tunnel-routes.py:
+#   static (CI, every PR): each service is a docker-compose service that
+#     listens on that container port, in scripts/docker-compose.cos.yml and in
+#     the fallback copy inside scripts/startup_cos.sh.
+#   --live (by hand, VM running): each probe path answers as expected.
+#
+# Recorded 2026-11-30 from the dashboard (post-mortem 2026-11-30, item 10).
+
+tunnel:
+  name: n8n
+  id: 2acb9c9c-051e-49d4-8264-6b0d1174477d
+
+routes:
+  - order: 1
+    hostname: n8n-gcp.pp.ua
+    path: ^/healthz/deep$
+    service: http://healthz-sidecar:8080
+    probe:
+      path: /healthz/deep
+      status: 200
+      # The sidecar answers JSON with a "checks" list; n8n would answer
+      # 404 "Cannot GET /healthz/deep" if this route were missing or below
+      # the catch-all.
+      body_contains: '"checks"'
+
+  - order: 2
+    hostname: n8n-gcp.pp.ua
+    path: null # catch-all
+    service: http://n8n:5678
+    probe:
+      path: /healthz
+      status: 200
+      body_contains: '"status":"ok"'
