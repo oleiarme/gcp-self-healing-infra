@@ -90,7 +90,7 @@ Five independent faults; each of 1–4 was hidden behind the one before it.
 | 5 | Cloudflare route `^/healthz/deep$` → `http://healthz-sidecar:8080` at order 1 | @oleiarme | P2 | — (done, Cloudflare dashboard) | 2026-11-30 |
 | 6 | Never cancel a running deploy | @oleiarme | P2 | #140 (done) | 2026-11-29 |
 | 7 | Live LLM model, $0.10/day, 1 LLM diagnosis per day | @oleiarme | P3 | #144 (done) | 2026-11-30 |
-| 8 | Alert on `sre-agent` HTTP 5xx rate (Cloud Run request metrics), not only on `diagnosis_failed` logs | @oleiarme | P2 | — | 2026-12-07 |
+| 8 | Make the meta-alert work: alert on `sre-agent` HTTP 5xx rate (Cloud Run request metrics); `diagnosis_failed` is never logged by the code, so the current metric is always 0 | @oleiarme | P2 | — | 2026-12-07 |
 | 9 | Confirm `sre-agent-llm-key` holds a real Gemini key (first LLM diagnosis must not say `[llm down: ...]`) | @oleiarme | P3 | — | next alert |
 | 10 | Put Cloudflare tunnel routes under version control (Terraform `cloudflare` provider or at least an exported list in this repo) | @oleiarme | P3 | — | 2026-12-31 |
 | 11 | Decide what to do with the policy "SRE agent health degraded": it notifies the agent itself and is dropped as `bad_payload` | @oleiarme | P3 | — | 2026-12-31 |
