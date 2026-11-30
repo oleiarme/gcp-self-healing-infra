@@ -303,3 +303,23 @@ class TestRealPolicyPayload:
         with open(tf, encoding="utf-8") as f:
             labels = set(re.findall(r'sre_kind\s*=\s*"([^"]+)"', f.read()))
         assert labels == set(KIND_HANDLERS)
+
+
+class TestRealPayloadTypes:
+    """Since 2026-11-30 10:37 every real alert crashed parse_alert with
+    "AttributeError: 'int' object has no attribute 'replace'": started_at is
+    Unix epoch seconds, not an ISO string. HTTP 500, Pub/Sub retried it."""
+
+    def test_epoch_started_at_and_space_separated_resource_name(self):
+        from tests.fixtures_cloud_monitoring import real_alert
+
+        incident = parse_alert(real_alert())
+
+        assert incident is not None
+        assert incident.kind == "cpu"
+        assert incident.started_at == datetime(2025, 11, 30, 9, 5, 1, tzinfo=timezone.utc)
+        assert incident.resource["vm"] == "n8n-1szm"
+
+    def test_float_epoch_is_accepted(self):
+        payload = _make_payload(started_at=1764493501.5)
+        assert parse_alert(payload).started_at.year == 2025
