@@ -396,6 +396,7 @@ resource "google_monitoring_alert_policy" "sre_vm_cpu_high" {
   severity     = "WARNING"
 
   user_labels = {
+    sre_kind       = "vm_cpu_high"
     nightly_snooze = "fast"
   }
 
@@ -433,6 +434,10 @@ resource "google_monitoring_alert_policy" "sre_vm_memory_high" {
   combiner     = "OR"
   severity     = "CRITICAL"
 
+  user_labels = {
+    sre_kind = "vm_memory_high"
+  }
+
   conditions {
     display_name = "OOM kill event (log-based metric > 0)"
     condition_threshold {
@@ -468,6 +473,7 @@ resource "google_monitoring_alert_policy" "sre_postgres_fatal" {
   severity     = "CRITICAL"
 
   user_labels = {
+    sre_kind       = "postgres_fatal"
     nightly_snooze = "fast"
   }
 
@@ -506,6 +512,7 @@ resource "google_monitoring_alert_policy" "sre_n8n_error_spike" {
   severity     = "WARNING"
 
   user_labels = {
+    sre_kind       = "n8n_error_spike"
     nightly_snooze = "fast"
   }
 
@@ -544,6 +551,7 @@ resource "google_monitoring_alert_policy" "sre_external_unreachable" {
   severity     = "CRITICAL"
 
   user_labels = {
+    sre_kind       = "external_unreachable"
     nightly_snooze = "fast"
   }
 
