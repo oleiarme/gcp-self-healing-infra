@@ -65,8 +65,11 @@ KIND_HANDLERS: dict[str, Callable[[dict], tuple[str, str]]] = {
 # ---------------------------------------------------------------------------
 
 
-def _parse_timestamp(value: str | None) -> datetime:
-    """Parse ISO-8601 timestamp string to datetime (UTC).
+def _parse_timestamp(value: str | int | float | None) -> datetime:
+    """Parse a timestamp to datetime (UTC): Unix epoch seconds or ISO-8601.
+
+    Cloud Monitoring sends started_at/ended_at as Unix epoch seconds (a JSON
+    number); an ISO string is still accepted for direct/test payloads.
 
     Falls back to Unix epoch (1970-01-01T00:00:00Z) if value is None or
     unparseable. Using a fixed sentinel ensures determinism (P3): the same
@@ -75,6 +78,11 @@ def _parse_timestamp(value: str | None) -> datetime:
     _EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
     if not value:
         return _EPOCH
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        try:
+            return datetime.fromtimestamp(value, tz=timezone.utc)
+        except (OverflowError, OSError, ValueError):
+            return _EPOCH
     try:
         # Handle 'Z' suffix and standard ISO format
         cleaned = value.replace("Z", "+00:00")
@@ -90,6 +98,10 @@ def _extract_vm_name(resource_name: str | None) -> str:
     """
     if not resource_name:
         return ""
+    # Cloud Monitoring sends "<project> <instance-name>" (space-separated),
+    # not a resource path.
+    if "/" not in resource_name:
+        return resource_name.split()[-1]
     parts = resource_name.split("/")
     # Format: projects/{project}/zones/{zone}/instances/{instance}
     try:

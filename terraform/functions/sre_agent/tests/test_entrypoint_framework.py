@@ -35,3 +35,18 @@ def test_pubsub_cloudevent_is_accepted(signature_type):
     resp = app.test_client().post("/", json=body, headers=CE_HEADERS)
 
     assert resp.status_code == 200, resp.get_data(as_text=True)
+
+
+def test_real_closed_alert_through_framework():
+    """A real "closed" notification must be answered 200 (closed_skipped),
+    not 500 — a 500 makes Pub/Sub redeliver it for 24 h."""
+    import json
+
+    from tests.fixtures_cloud_monitoring import real_alert
+
+    app = create_app("sre_agent", MAIN_PY, "event")
+    data = base64.b64encode(json.dumps(real_alert("closed")).encode()).decode()
+
+    resp = app.test_client().post("/", json={"message": {"data": data}}, headers=CE_HEADERS)
+
+    assert resp.status_code == 200, resp.get_data(as_text=True)
