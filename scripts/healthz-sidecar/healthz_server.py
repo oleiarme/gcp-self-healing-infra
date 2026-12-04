@@ -37,7 +37,22 @@ CLOUDFLARED_METRICS_URL = os.environ.get("CLOUDFLARED_METRICS_URL", "http://clou
 
 PORT = int(os.environ.get("HEALTHZ_PORT", "8080"))
 
-START_TIME = time.time()
+
+
+def _boot_time() -> float:
+    """VM boot time, so a sidecar restart does not reopen the grace window.
+
+    /proc/uptime is not namespaced in Docker: it shows host uptime.
+    Falls back to process start if it cannot be read.
+    """
+    try:
+        with open("/proc/uptime") as f:
+            return time.time() - float(f.read().split()[0])
+    except (OSError, ValueError, IndexError):
+        return time.time()
+
+
+START_TIME = _boot_time()
 
 
 def check_postgres() -> dict:

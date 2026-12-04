@@ -102,7 +102,10 @@ def _send_telegram_message(
                 last_error = f"Error: {exc}"
                 break
 
-    # All retries exhausted or non-retryable error
+    # All retries exhausted or non-retryable error.
+    # httpx error text embeds the request URL, which carries the bot token.
+    if last_error and settings.tg_bot_token:
+        last_error = last_error.replace(settings.tg_bot_token, "<redacted>")
     logger.error(
         "event=notify_fail incident_id=%s last_error=%s",
         incident_id or "unknown",

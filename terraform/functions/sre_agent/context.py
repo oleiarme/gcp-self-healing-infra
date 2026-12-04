@@ -405,8 +405,10 @@ def is_live_migration_in_window(incident: Incident) -> bool:
         from settings import settings  # type: ignore[no-redef]
 
     window_sec = settings.live_migration_window_sec
-    vm_name = incident.resource.get("vm", "")
-    if not vm_name:
+    # resource.labels.instance_id in audit logs is the numeric GCE id;
+    # filtering it by VM name never matches.
+    instance_id = incident.resource.get("instance_id", "")
+    if not instance_id:
         return False
 
     project_id = settings.project_id
@@ -419,7 +421,7 @@ def is_live_migration_in_window(incident: Incident) -> bool:
         f'"compute.instances.migrateOnHostMaintenance" '
         f'OR "compute.instances.hostError"'
         f') '
-        f'AND resource.labels.instance_id="{vm_name}" '
+        f'AND resource.labels.instance_id="{instance_id}" '
         f'AND timestamp>="{since.isoformat()}" '
         f'AND timestamp<="{until.isoformat()}"'
     )

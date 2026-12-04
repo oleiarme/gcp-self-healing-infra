@@ -182,6 +182,9 @@ def parse_alert(payload: Any) -> "Incident | None":
         labels = resource_labels.get("labels", {})
         if isinstance(labels, dict) and "public_host" in labels:
             resource["public_host"] = labels["public_host"]
+        # Numeric GCE id: CPU metrics and audit logs filter on it, not on name.
+        if isinstance(labels, dict) and labels.get("instance_id"):
+            resource["instance_id"] = str(labels["instance_id"])
 
     # --- Build Incident (deterministic — no randomness, no timestamps from clock) ---
     return Incident(
