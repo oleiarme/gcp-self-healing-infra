@@ -143,7 +143,10 @@ def _extract_log_texts(signals: list[Signal]) -> list[str]:
     """Extract all text strings from log-type signals."""
     texts: list[str] = []
     for signal in signals:
-        if signal.kind == "logs" and isinstance(signal.data, list):
+        # Kinds as produced by context.gather_context.
+        if signal.kind in ("n8n_logs", "pg_logs", "cloudflared_logs") and isinstance(
+            signal.data, list
+        ):
             for entry in signal.data:
                 if isinstance(entry, dict) and "text" in entry:
                     texts.append(entry["text"])
