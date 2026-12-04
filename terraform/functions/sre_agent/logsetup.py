@@ -62,3 +62,7 @@ def setup_logging(level: int = logging.INFO) -> None:
     if not any(h.get_name() == _HANDLER_NAME for h in root.handlers):
         root.addHandler(_StdoutHandler())
     root.setLevel(level)
+    # httpx/httpcore log every request URL at INFO/DEBUG. The Telegram Bot
+    # API URL carries the bot token, so keep them at WARNING.
+    for name in ("httpx", "httpcore"):
+        logging.getLogger(name).setLevel(logging.WARNING)
