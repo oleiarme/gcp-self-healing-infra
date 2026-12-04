@@ -28,6 +28,8 @@ class Settings(BaseSettings):
     # ─── Identity / GCP ───────────────────────────────────────────────
     gcp_project_id: str
     default_zone: str = "us-central1-a"
+    # Regional MIG that runs the n8n VM (terraform/main.tf).
+    mig_name: str = "n8n-mig"
     n8n_public_host: str = ""
 
     @property

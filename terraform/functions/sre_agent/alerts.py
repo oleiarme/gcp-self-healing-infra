@@ -8,6 +8,7 @@
 Requirements: 1.1–1.8
 """
 
+import re
 from collections.abc import Callable
 from datetime import datetime, timezone
 from typing import Any
@@ -91,6 +92,10 @@ def _parse_timestamp(value: str | int | float | None) -> datetime:
         return _EPOCH
 
 
+# GCE instance name rule (Compute API error text quotes the same regex).
+_GCE_NAME = re.compile(r"[a-z](?:[-a-z0-9]{0,61}[a-z0-9])?")
+
+
 def _extract_vm_name(resource_name: str | None) -> str:
     """Extract VM instance name from GCP resource_name path.
 
@@ -99,9 +104,11 @@ def _extract_vm_name(resource_name: str | None) -> str:
     if not resource_name:
         return ""
     # Cloud Monitoring sends "<project> <instance-name>" (space-separated),
-    # not a resource path.
+    # not a resource path. Alerts without a VM (uptime checks) send
+    # "{project_id=...}": not an instance name, so no VM.
     if "/" not in resource_name:
-        return resource_name.split()[-1]
+        name = resource_name.split()[-1]
+        return name if _GCE_NAME.fullmatch(name) else ""
     parts = resource_name.split("/")
     # Format: projects/{project}/zones/{zone}/instances/{instance}
     try:

@@ -468,6 +468,28 @@ def is_live_migration_in_window(incident: Incident) -> bool:
 _instance_age_cache: dict[str, tuple[float, datetime]] = {}
 
 
+def _mig_vm_name(settings) -> str:
+    """Name of the VM in the n8n MIG, for alerts that carry no VM (uptime)."""
+    try:
+        from google.cloud import compute_v1
+
+        region = settings.default_zone.rsplit("-", 1)[0]
+        for managed in compute_v1.RegionInstanceGroupManagersClient().list_managed_instances(
+            project=settings.project_id,
+            region=region,
+            instance_group_manager=settings.mig_name,
+        ):
+            if managed.instance:
+                return managed.instance.rsplit("/", 1)[-1]
+    except Exception as exc:
+        logger.warning(
+            "MIG instance lookup failed: %s",
+            str(exc),
+            extra={"event": "compute_api_error", "mig": settings.mig_name},
+        )
+    return ""
+
+
 def instance_age_seconds_cached(incident: Incident) -> float | None:
     """Get VM instance age in seconds, with per-instance TTL cache.
 
@@ -487,7 +509,7 @@ def instance_age_seconds_cached(incident: Incident) -> float | None:
     except ImportError:
         from settings import settings  # type: ignore[no-redef]
 
-    vm_name = incident.resource.get("vm", "")
+    vm_name = incident.resource.get("vm", "") or _mig_vm_name(settings)
     if not vm_name:
         return None
 
@@ -521,7 +543,9 @@ def instance_age_seconds_cached(incident: Incident) -> float | None:
             zone=settings.default_zone,
             instance=vm_name,
         )
-        creation_ts = instance.creation_timestamp
+        # The nightly stop / morning start reuses the VM (standby pool), so
+        # creation is days old; the warm-up starts at the last start.
+        creation_ts = instance.last_start_timestamp or instance.creation_timestamp
         if creation_ts:
             # Parse creation timestamp
             creation_dt = datetime.fromisoformat(
