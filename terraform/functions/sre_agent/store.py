@@ -122,6 +122,22 @@ def mark_seen(incident_id: str, ttl_seconds: int = 3600) -> None:
         )
 
 
+def unmark_seen(incident_id: str) -> None:
+    """Delete the dedup document so a Pub/Sub redelivery is processed again.
+
+    Called when the diagnosis could not be delivered. On Firestore error,
+    logs warning and continues: the TTL then expires the mark.
+    """
+    try:
+        _get_db().collection("incidents").document(incident_id).delete()
+    except Exception as exc:
+        log.warning(
+            "event=firestore_unavailable operation=unmark_seen error=%s",
+            str(exc),
+            exc_info=True,
+        )
+
+
 # ---------------------------------------------------------------------------
 # Budget tracking (Req 4.2)
 # ---------------------------------------------------------------------------
@@ -199,7 +215,9 @@ def today_llm_diagnoses() -> int:
 # ---------------------------------------------------------------------------
 
 
-def persist_diagnosis(diagnosis: "Diagnosis", correlation_id: str) -> None:
+def persist_diagnosis(
+    diagnosis: "Diagnosis", correlation_id: str, incident_id: str | None = None
+) -> None:
     """Write diagnosis to `diagnoses` collection with 30-day TTL.
 
     On Firestore error, logs warning and continues (Req 10.1).
@@ -222,6 +240,8 @@ def persist_diagnosis(diagnosis: "Diagnosis", correlation_id: str) -> None:
             "correlation_id": correlation_id,
             "ttl_expires_at": ttl_expires_at,
         }
+        if incident_id:
+            doc_data["incident_id"] = incident_id
 
         db.collection("diagnoses").add(doc_data)
 
@@ -231,6 +251,40 @@ def persist_diagnosis(diagnosis: "Diagnosis", correlation_id: str) -> None:
             str(exc),
             exc_info=True,
         )
+
+
+def find_diagnosis(incident_id: str) -> "Diagnosis | None":
+    """Return the diagnosis already made for this incident, if any.
+
+    A Pub/Sub redelivery (Telegram delivery failed) reuses it instead of
+    running gather + LLM again. On Firestore error returns None: the
+    caller then diagnoses afresh, still capped by the daily LLM limit.
+    """
+    try:
+        try:
+            from .models import Diagnosis
+        except ImportError:
+            from models import Diagnosis  # type: ignore[no-redef]
+
+        query = (
+            _get_db()
+            .collection("diagnoses")
+            .where("incident_id", "==", incident_id)
+            .limit(1)
+        )
+        for doc in query.stream():
+            data = doc.to_dict()
+            return Diagnosis(
+                **{k: v for k, v in data.items() if k in Diagnosis.model_fields}
+            )
+        return None
+    except Exception as exc:
+        log.warning(
+            "event=firestore_unavailable operation=find_diagnosis error=%s",
+            str(exc),
+            exc_info=True,
+        )
+        return None
 
 
 # ---------------------------------------------------------------------------
@@ -323,6 +377,12 @@ def find_or_create_incident_window(
             window_opened_at = window_data["opened_at"]
             window_last_signal = window_data["last_signal_at"]
             window_primary_kind = window_data["primary_kind"]
+
+            # Redelivery of the incident that opened this window (its first
+            # attempt failed to notify): it owns the window, not a co-signal.
+            incident_ids = window_data.get("incident_ids") or []
+            if incident_ids and incident_ids[0] == incident.id:
+                return (doc.id, False)
 
             # Check if window is still within max open time (30 min)
             if (now - window_opened_at).total_seconds() > settings.window_max_open_seconds:

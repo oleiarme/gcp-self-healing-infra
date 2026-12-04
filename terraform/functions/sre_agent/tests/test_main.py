@@ -470,7 +470,7 @@ class TestHappyPath:
             result = sre_agent(_make_cloud_event())
             assert result == "ok"
             mock_notify.assert_called_once_with(incident, diagnosis, "corr-001")
-            mock_persist.assert_called_once_with(diagnosis, "corr-001")
+            mock_persist.assert_called_once_with(diagnosis, "corr-001", incident_id=incident.id)
 
     def test_notify_and_persist_called_with_correct_args(self):
         """Notify and persist receive the correct incident, diagnosis, correlation_id."""
@@ -500,7 +500,7 @@ class TestHappyPath:
 
             sre_agent(_make_cloud_event())
             mock_notify.assert_called_once_with(incident, diagnosis, "window-xyz")
-            mock_persist.assert_called_once_with(diagnosis, "window-xyz")
+            mock_persist.assert_called_once_with(diagnosis, "window-xyz", incident_id=incident.id)
 
 
 class TestProcessingTimeout:

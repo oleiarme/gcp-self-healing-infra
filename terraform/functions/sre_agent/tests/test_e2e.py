@@ -144,7 +144,9 @@ class TestE2EHappyPath:
             assert notify_args[2] == "corr-e2e-001"
 
             # Verify diagnosis persisted
-            mock_persist.assert_called_once_with(diagnosis, "corr-e2e-001")
+            mock_persist.assert_called_once_with(
+                diagnosis, "corr-e2e-001", incident_id="inc-e2e-001"
+            )
 
 
 @pytest.mark.integration
