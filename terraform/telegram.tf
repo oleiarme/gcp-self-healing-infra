@@ -94,6 +94,7 @@ data "archive_file" "telegram_fn" {
   type        = "zip"
   source_dir  = "${path.module}/functions/telegram_alert"
   output_path = "${path.module}/functions/telegram_alert.zip"
+  excludes    = ["__pycache__", "*.pyc", ".pytest_cache", ".venv", "tests"]
 }
 
 resource "google_storage_bucket" "fn_source" {
