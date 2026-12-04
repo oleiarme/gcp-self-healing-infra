@@ -76,7 +76,7 @@ class Settings(BaseSettings):
 
     # ─── Time-window contract (Req 9.1, 9.2) ─────────────────────────
     # Single source of truth — env-overridable, synced with Terraform.
-    bootstrap_grace_seconds: int = 1800
+    bootstrap_grace_seconds: int = 2400  # = MIG initial_delay_sec (main.tf)
     live_migration_window_sec: int = 300
     correlation_window_sec: int = 90
     cross_kind_correlation_window_sec: int = 180

@@ -353,6 +353,7 @@ def analyze_with_llm(
             "model": model,
             "tokens_in": usage["input"],
             "tokens_out": usage["output"],
+            "tokens_total": usage["input"] + usage["output"],
             "cost_usd": cost,
             "latency_seconds": round(elapsed, 3),
             "status": "success",

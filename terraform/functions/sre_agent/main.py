@@ -206,6 +206,7 @@ def sre_agent(cloud_event: Any) -> str:
         if settings.notify_suppressed:
             notify_telegram_brief(incident, "live_migration")
         persist_diagnosis_skipped(incident, "live_migration")
+        _log_suppressed(incident, "live_migration")
         return "suppressed:live_migration"
 
     # 2b: Bootstrap grace — instance age < BOOTSTRAP_GRACE_SECONDS
@@ -216,6 +217,7 @@ def sre_agent(cloud_event: Any) -> str:
             if settings.notify_suppressed:
                 notify_telegram_brief(incident, "bootstrap_grace", vm_age=vm_age)
             persist_diagnosis_skipped(incident, "bootstrap_grace")
+            _log_suppressed(incident, "bootstrap_grace")
             return "suppressed:bootstrap_grace"
 
     # ─── Layer 3: Correlation (Req 9.1) ───────────────────────────────
@@ -229,6 +231,15 @@ def sre_agent(cloud_event: Any) -> str:
         ),
     )
     if correlated:
+        # jsonPayload.event feeds the sre_agent/correlated_total metric.
+        logger.info(
+            "Incident correlated into open window",
+            extra={
+                "event": "correlated",
+                "incident_id": incident.id,
+                "window_id": correlation_id,
+            },
+        )
         return "correlated"
 
     # ─── Layer 4: gather + redact + truncate + LLM/fallback ───────────
@@ -240,6 +251,14 @@ def sre_agent(cloud_event: Any) -> str:
     persist_diagnosis(diagnosis, correlation_id)
 
     return "ok"
+
+
+def _log_suppressed(incident, reason: str) -> None:
+    """jsonPayload.event feeds the sre_agent/suppressed_total metric."""
+    logger.info(
+        "Incident suppressed",
+        extra={"event": "suppressed", "reason": reason, "incident_id": incident.id},
+    )
 
 
 def _process_with_timeout(incident, correlation_id: str | None):
