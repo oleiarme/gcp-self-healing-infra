@@ -51,6 +51,11 @@ def _escape_markdown_v2(text: str) -> str:
     return "".join(result)
 
 
+def _escape_code(text: str) -> str:
+    r"""Escape for MarkdownV2 code entities: only ` and \ need it there."""
+    return text.replace("\\", "\\\\").replace("`", "\\`")
+
+
 def _send_telegram_message(
     text: str,
     *,
@@ -77,6 +82,9 @@ def _send_telegram_message(
     }
     if parse_mode:
         payload["parse_mode"] = parse_mode
+    thread_id = str(settings.tg_thread_id or "").strip()
+    if (thread_id[1:] if thread_id.startswith("-") else thread_id).isdigit():
+        payload["message_thread_id"] = int(thread_id)
 
     max_retries = 3
     last_error: Optional[str] = None
@@ -172,7 +180,7 @@ def notify_telegram(
     fix_text = _escape_markdown_v2(diagnosis.suggested_fix)
     section_fix = f"🛠 *Action*\n{fix_text}"
     if diagnosis.suggested_command:
-        section_fix += f"\n```\n{diagnosis.suggested_command}\n```"
+        section_fix += f"\n```\n{_escape_code(diagnosis.suggested_command)}\n```"
 
     # Combine
     text = f"{section_alert}\n\n{section_diagnosis}\n\n{section_fix}"

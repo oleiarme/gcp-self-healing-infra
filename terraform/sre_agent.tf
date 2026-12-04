@@ -256,7 +256,8 @@ resource "google_cloudfunctions2_function" "sre_agent" {
       LLM_TIMEOUT_SECONDS       = "45"
 
       # Telegram
-      TG_CHAT_ID = var.telegram_chat_id
+      TG_CHAT_ID   = var.telegram_chat_id
+      TG_THREAD_ID = var.telegram_thread_id
       # Brief "suppressed: bootstrap grace / live migration" messages
       NOTIFY_SUPPRESSED = tostring(var.sre_notify_suppressed)
 
