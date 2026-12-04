@@ -122,6 +122,22 @@ def mark_seen(incident_id: str, ttl_seconds: int = 3600) -> None:
         )
 
 
+def unmark_seen(incident_id: str) -> None:
+    """Delete the dedup document so a Pub/Sub redelivery is processed again.
+
+    Called when the diagnosis could not be delivered. On Firestore error,
+    logs warning and continues: the TTL then expires the mark.
+    """
+    try:
+        _get_db().collection("incidents").document(incident_id).delete()
+    except Exception as exc:
+        log.warning(
+            "event=firestore_unavailable operation=unmark_seen error=%s",
+            str(exc),
+            exc_info=True,
+        )
+
+
 # ---------------------------------------------------------------------------
 # Budget tracking (Req 4.2)
 # ---------------------------------------------------------------------------
@@ -323,6 +339,12 @@ def find_or_create_incident_window(
             window_opened_at = window_data["opened_at"]
             window_last_signal = window_data["last_signal_at"]
             window_primary_kind = window_data["primary_kind"]
+
+            # Redelivery of the incident that opened this window (its first
+            # attempt failed to notify): it owns the window, not a co-signal.
+            incident_ids = window_data.get("incident_ids") or []
+            if incident_ids and incident_ids[0] == incident.id:
+                return (doc.id, False)
 
             # Check if window is still within max open time (30 min)
             if (now - window_opened_at).total_seconds() > settings.window_max_open_seconds:

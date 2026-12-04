@@ -52,6 +52,7 @@ def _send_telegram_message(
     text: str,
     *,
     incident_id: str = "",
+    parse_mode: Optional[str] = "MarkdownV2",
 ) -> Optional[dict]:
     """Send a message to Telegram with retry logic.
 
@@ -70,8 +71,9 @@ def _send_telegram_message(
     payload = {
         "chat_id": settings.tg_chat_id,
         "text": text,
-        "parse_mode": "MarkdownV2",
     }
+    if parse_mode:
+        payload["parse_mode"] = parse_mode
 
     max_retries = 3
     last_error: Optional[str] = None
@@ -169,7 +171,21 @@ def notify_telegram(
     # Combine
     text = f"{section_alert}\n\n{section_diagnosis}\n\n{section_fix}"
 
-    return _send_telegram_message(text, incident_id=incident.id)
+    result = _send_telegram_message(text, incident_id=incident.id)
+    if result is not None:
+        return result
+
+    # MarkdownV2 rejected (HTTP 400 "can't parse entities") or send failed:
+    # retry once as plain text, which Telegram cannot fail to parse.
+    plain = (
+        f"🚨 Incident\nID: {incident.id}\nKind: {incident.kind}\n"
+        f"Severity: {incident.severity}\nResource: {resource_str}\n\n"
+        f"🔍 Root Cause\n{diagnosis.hypothesis}\nConfidence: {diagnosis.confidence}\n\n"
+        f"🛠 Action\n{diagnosis.suggested_fix}"
+    )
+    if diagnosis.suggested_command:
+        plain += f"\n{diagnosis.suggested_command}"
+    return _send_telegram_message(plain, incident_id=incident.id, parse_mode=None)
 
 
 def notify_telegram_brief(
