@@ -26,6 +26,7 @@ from hypothesis import given, settings as hyp_settings, assume
 from hypothesis import strategies as st
 
 from sre_agent.models import Incident
+from tests.fake_vm_facts import FakeVmFacts
 
 
 # ---------------------------------------------------------------------------
@@ -232,8 +233,7 @@ class TestCorrelatedIncidentSkipsLLM:
     @patch("sre_agent.main.notify_telegram")
     @patch("sre_agent.main._process_with_timeout")
     @patch("sre_agent.main.find_or_create_incident_window")
-    @patch("sre_agent.main.instance_age_seconds_cached")
-    @patch("sre_agent.main.is_live_migration_in_window")
+    @patch("sre_agent.main.vm_facts", FakeVmFacts())
     @patch("sre_agent.main.mark_seen")
     @patch("sre_agent.main.is_duplicate")
     @patch("sre_agent.main.parse_alert")
@@ -244,8 +244,6 @@ class TestCorrelatedIncidentSkipsLLM:
         mock_parse,
         mock_is_dup,
         mock_mark_seen,
-        mock_is_live_mig,
-        mock_instance_age,
         mock_find_window,
         mock_process,
         mock_notify,
@@ -272,8 +270,6 @@ class TestCorrelatedIncidentSkipsLLM:
         mock_extract.return_value = {"incident": {"incident_id": incident.id}}
         mock_parse.return_value = incident
         mock_is_dup.return_value = False
-        mock_is_live_mig.return_value = False
-        mock_instance_age.return_value = None  # No bootstrap grace
         mock_find_window.return_value = ("window-corr-001", True)  # correlated!
 
         cloud_event = MagicMock()

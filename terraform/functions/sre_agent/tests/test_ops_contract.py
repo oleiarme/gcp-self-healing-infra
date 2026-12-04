@@ -23,6 +23,8 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from tests.fake_vm_facts import facts_for
+
 ROOT = os.path.join(os.path.dirname(__file__), "..", "..", "..", "..")
 TF = os.path.join(ROOT, "terraform")
 AGENT = os.path.join(TF, "functions", "sre_agent")
@@ -37,16 +39,18 @@ def _read(*parts):
 
 
 def _mig_initial_delay():
-    return int(re.search(r"initial_delay_sec\s*=\s*(\d+)", _read(TF, "main.tf")).group(1))
+    return int(re.search(r"vm_boot_grace_seconds\s*=\s*(\d+)", _read(TF, "main.tf")).group(1))
 
 
 def test_agent_grace_matches_mig_initial_delay():
-    tf_value = int(
-        re.search(r'BOOTSTRAP_GRACE_SECONDS\s*=\s*"(\d+)"', _read(TF, "sre_agent.tf")).group(1)
+    """Both Terraform values come from one local; the code default matches it."""
+    assert re.search(r"initial_delay_sec\s*=\s*local\.vm_boot_grace_seconds\b", _read(TF, "main.tf"))
+    assert re.search(
+        r"BOOTSTRAP_GRACE_SECONDS\s*=\s*tostring\(local\.vm_boot_grace_seconds\)",
+        _read(TF, "sre_agent.tf"),
     )
     from sre_agent.settings import Settings
 
-    assert tf_value == _mig_initial_delay()
     assert Settings.model_fields["bootstrap_grace_seconds"].default == _mig_initial_delay()
 
 
@@ -143,17 +147,16 @@ def _run(caplog, **overrides):
         live_migration=False, vm_age=99_999, window=("win-1", False)
     )
     defaults.update(overrides)
+    incident = _incident()
     with patch("sre_agent.main.settings") as s, \
-         patch("sre_agent.main.parse_alert", return_value=_incident()), \
+         patch("sre_agent.main.parse_alert", return_value=incident), \
          patch("sre_agent.main.is_duplicate", return_value=False), \
          patch("sre_agent.main.mark_seen"), \
-         patch("sre_agent.main.is_live_migration_in_window", return_value=defaults["live_migration"]), \
-         patch("sre_agent.main.instance_age_seconds_cached", return_value=defaults["vm_age"]), \
+         patch("sre_agent.main.vm_facts", facts_for(incident, live_migration=defaults["live_migration"], vm_age=defaults["vm_age"])), \
          patch("sre_agent.main.persist_diagnosis_skipped"), \
          patch("sre_agent.main.notify_telegram_brief"), \
          patch("sre_agent.main.find_or_create_incident_window", return_value=defaults["window"]):
         s.enabled = True
-        s.bootstrap_grace_seconds = 2400
         s.notify_suppressed = False
         from sre_agent.main import sre_agent
 
