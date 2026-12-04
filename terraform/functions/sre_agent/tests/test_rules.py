@@ -37,7 +37,8 @@ def _make_signal_logs(texts: list[str], source: str = "n8n_logs") -> Signal:
         {"timestamp": datetime(2026, 1, 15, 2, 59, i, tzinfo=timezone.utc).isoformat(), "text": t, "container": "n8n"}
         for i, t in enumerate(texts)
     ]
-    return Signal(kind="logs", source=source, data=log_lines)
+    # kind == source, as context.gather_context produces it ("n8n_logs", ...).
+    return Signal(kind=source, source=source, data=log_lines)
 
 
 def _make_signal_probe(probe_result: dict) -> Signal:

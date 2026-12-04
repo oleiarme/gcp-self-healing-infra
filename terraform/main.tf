@@ -370,7 +370,9 @@ resource "google_compute_disk" "data" {
   size = var.disk_size_gb
 
   lifecycle {
-    prevent_destroy = false
+    # Postgres data; no automatic restore from GCS. To shrink the disk,
+    # follow Runbook.md (temporary false), then set it back to true.
+    prevent_destroy = true
   }
 }
 

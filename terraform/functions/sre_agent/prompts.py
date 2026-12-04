@@ -160,7 +160,7 @@ def format_user_prompt(
     # Collect logs from signals
     logs_lines: list[str] = []
     for signal in signals:
-        if signal.source in ("n8n_logs", "pg_logs", "cf_logs", "system_logs"):
+        if signal.source in ("n8n_logs", "pg_logs", "cloudflared_logs", "system_logs"):
             if isinstance(signal.data, list):
                 for entry in signal.data:
                     if hasattr(entry, "timestamp") and hasattr(entry, "text"):
