@@ -34,7 +34,7 @@ zone   = "us-central1-a"
 
 # Mode A: Docker PostgreSQL on VM (default, Free Tier)
 cloud_sql_managed = false
-db_host           = ""
+db_host           = "postgres"
 
 # Mode B: Cloud SQL managed (opt-in). See cloud_sql.tf for import workflow.
 # cloud_sql_managed         = true

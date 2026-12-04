@@ -36,10 +36,10 @@ variable "monthly_budget_usd" {
 }
 
 variable "db_host" {
-  description = "Cloud SQL private IP address. Required when var.cloud_sql_managed is false (out-of-band DB); ignored when var.cloud_sql_managed is true (Terraform reads the private IP from the managed google_sql_database_instance instead)."
+  description = "PostgreSQL host for n8n and healthz-sidecar. Defaults to \"postgres\" (Mode A: local Docker PostgreSQL container on the VM). Set to the Cloud SQL private IP for out-of-band Mode B when var.cloud_sql_managed is false; ignored when var.cloud_sql_managed is true."
   type        = string
   sensitive   = false
-  default     = ""
+  default     = "postgres"
 }
 
 # --------------------------------------------------------

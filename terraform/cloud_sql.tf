@@ -51,7 +51,7 @@
 #        terraform import 'google_sql_database_instance.main[0]' \
 #          "projects/${PROJECT}/instances/${INSTANCE_NAME}"
 #        terraform import 'google_sql_database.n8n[0]' \
-#          "projects/${PROJECT}/instances/${INSTANCE_NAME}/databases/postgres"
+#          "projects/${PROJECT}/instances/${INSTANCE_NAME}/databases/n8n"
 #        terraform import 'google_sql_user.n8n[0]' \
 #          "${PROJECT}/${INSTANCE_NAME}/${DB_USER}"
 #
