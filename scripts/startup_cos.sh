@@ -288,8 +288,8 @@ services:
       - "127.0.0.1:5678:5678"
     environment:
       DB_TYPE: postgresdb
-      DB_POSTGRESDB_HOST: postgres
-      DB_POSTGRESDB_PORT: 5432
+      DB_POSTGRESDB_HOST: ${db_host}
+      DB_POSTGRESDB_PORT: ${db_port}
       DB_POSTGRESDB_DATABASE: $${DB_NAME}
       DB_POSTGRESDB_USER: $${DB_USER}
       DB_POSTGRESDB_PASSWORD: $${DB_PASSWORD}
@@ -353,8 +353,8 @@ services:
       - "8080:8080"
     environment:
       N8N_URL: "http://n8n:5678/healthz"
-      POSTGRES_HOST: "postgres"
-      POSTGRES_PORT: "5432"
+      POSTGRES_HOST: "${db_host}"
+      POSTGRES_PORT: "${db_port}"
       POSTGRES_USER: $${DB_USER}
       POSTGRES_DB: $${DB_NAME}
       POSTGRES_PASSWORD: $${DB_PASSWORD}
