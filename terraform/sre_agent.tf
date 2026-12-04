@@ -272,7 +272,7 @@ resource "google_cloudfunctions2_function" "sre_agent" {
       HOST_OS = "cos"
 
       # Time-window contract (must match MIG initial_delay_sec)
-      BOOTSTRAP_GRACE_SECONDS           = "1800"
+      BOOTSTRAP_GRACE_SECONDS           = "2400"
       LIVE_MIGRATION_WINDOW_SEC         = "300"
       CORRELATION_WINDOW_SEC            = "90"
       CROSS_KIND_CORRELATION_WINDOW_SEC = "180"
@@ -703,12 +703,14 @@ resource "google_logging_metric" "sre_agent_llm_cost" {
   }
 }
 
+# Diagnosis fell back to rules because the LLM or processing failed.
+# No code writes event="diagnosis_failed"; count the real fallback events.
 resource "google_logging_metric" "sre_agent_diagnosis_failed" {
   name    = "sre_agent/diagnosis_failed_total"
   project = var.project_id
   filter  = <<-EOT
     resource.type="cloud_run_revision"
-    AND jsonPayload.event="diagnosis_failed"
+    AND jsonPayload.event=("processing_error" OR "processing_timeout" OR "llm_failed")
   EOT
   metric_descriptor {
     metric_kind = "DELTA"

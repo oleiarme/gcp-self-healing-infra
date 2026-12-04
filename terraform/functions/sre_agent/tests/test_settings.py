@@ -40,9 +40,9 @@ class TestSettingsDefaults:
         assert s2.enabled is False
 
     def test_bootstrap_grace_seconds_default(self):
-        """Req 9.2: BOOTSTRAP_GRACE_SECONDS defaults to 1800."""
+        """Req 9.2: BOOTSTRAP_GRACE_SECONDS defaults to 2400 (MIG initial_delay_sec)."""
         s = self._make_settings()
-        assert s.bootstrap_grace_seconds == 1800
+        assert s.bootstrap_grace_seconds == 2400
 
     def test_live_migration_window_sec_default(self):
         """Req 9.2: LIVE_MIGRATION_WINDOW_SEC defaults to 300."""
