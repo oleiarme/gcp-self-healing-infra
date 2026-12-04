@@ -137,6 +137,17 @@ jobs:
           N8N_DS="${TF_VAR_n8n_image##*@sha256:}"; N8N_DS="${N8N_DS:0:8}"
           CF_DS="${TF_VAR_cloudflared_image##*@sha256:}"; CF_DS="${CF_DS:0:8}"
           PG_DS="${TF_VAR_postgres_image##*@sha256:}"; PG_DS="${PG_DS:0:8}"
+          retry_docker() {
+            local i
+            for i in {1..5}; do
+              if "$@"; then
+                return 0
+              fi
+              echo "Retry $i failed..."
+              sleep 5
+            done
+            return 1
+          }
           for PAIR in "${TF_VAR_n8n_image} ${AR}/n8n:${TF_VAR_n8n_image_tag}-${N8N_DS}" \
                       "${TF_VAR_cloudflared_image} ${AR}/cloudflared:${TF_VAR_cloudflared_image_tag}-${CF_DS}" \
                       "${TF_VAR_postgres_image} ${AR}/postgres:${TF_VAR_postgres_image_tag}-${PG_DS}"; do
@@ -145,11 +156,7 @@ jobs:
             echo ">>> Mirroring ${SRC} → ${DST}"
             docker pull "${SRC}"
             docker tag  "${SRC}" "${DST}"
-            for i in {1..5}; do
-              docker push "${DST}" && break
-              echo "Push retry $i..."
-              sleep 5
-            done
+            retry_docker docker push "${DST}"
             AR_DIGEST=$(docker inspect --format='{{index .RepoDigests 0}}' "${DST}" 2>/dev/null || echo "unknown")
             echo "    AR digest: ${AR_DIGEST}"
           done
@@ -167,23 +174,9 @@ jobs:
             --format="get(TAGS)" | grep "${TF_VAR_postgres_image_tag}-${PG_DS}"
           echo ">>> Testing docker pull from Artifact Registry..."
 
-          for i in {1..5}; do
-            docker pull "${AR}/n8n:${TF_VAR_n8n_image_tag}-${N8N_DS}" && break
-            echo "Pull retry $i..."
-            sleep 5
-          done
-
-          for i in {1..5}; do
-            docker pull "${AR}/cloudflared:${TF_VAR_cloudflared_image_tag}-${CF_DS}" && break
-            echo "Pull retry $i..."
-            sleep 5
-          done
-
-          for i in {1..5}; do
-            docker pull "${AR}/postgres:${TF_VAR_postgres_image_tag}-${PG_DS}" && break
-            echo "Pull retry $i..."
-            sleep 5
-          done
+          retry_docker docker pull "${AR}/n8n:${TF_VAR_n8n_image_tag}-${N8N_DS}"
+          retry_docker docker pull "${AR}/cloudflared:${TF_VAR_cloudflared_image_tag}-${CF_DS}"
+          retry_docker docker pull "${AR}/postgres:${TF_VAR_postgres_image_tag}-${PG_DS}"
 
       - name: Build and push healthz-sidecar to Artifact Registry
         working-directory: .
