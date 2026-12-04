@@ -112,7 +112,7 @@ resource "google_project_iam_member" "sre_agent_datastore_user" {
   member  = "serviceAccount:${google_service_account.sre_agent.email}"
 }
 
-# roles/compute.viewer — read instance metadata (creationTimestamp for bootstrap grace)
+# roles/compute.viewer — read instance metadata (lastStartTimestamp for bootstrap grace) and MIG instances
 resource "google_project_iam_member" "sre_agent_compute_viewer" {
   project = var.project_id
   role    = "roles/compute.viewer"
@@ -243,6 +243,9 @@ resource "google_cloudfunctions2_function" "sre_agent" {
       GCP_PROJECT_ID  = var.project_id
       DEFAULT_ZONE    = var.zone
       N8N_PUBLIC_HOST = var.n8n_public_host
+      # MIG of the n8n VM: VM identity for uptime-check alerts
+      MIG_NAME   = google_compute_region_instance_group_manager.mig.name
+      MIG_REGION = google_compute_region_instance_group_manager.mig.region
 
       # Kill-switch
       SRE_AGENT_ENABLED = "true"
@@ -272,8 +275,8 @@ resource "google_cloudfunctions2_function" "sre_agent" {
       # OS profile
       HOST_OS = "cos"
 
-      # Time-window contract (must match MIG initial_delay_sec)
-      BOOTSTRAP_GRACE_SECONDS           = "2400"
+      # Time-window contract (same local as MIG initial_delay_sec)
+      BOOTSTRAP_GRACE_SECONDS           = tostring(local.vm_boot_grace_seconds)
       LIVE_MIGRATION_WINDOW_SEC         = "300"
       CORRELATION_WINDOW_SEC            = "90"
       CROSS_KIND_CORRELATION_WINDOW_SEC = "180"

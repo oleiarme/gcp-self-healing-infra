@@ -9,15 +9,13 @@
   - get_cloudflared_logs(project_id, started_at, lookback_minutes, max_lines)
     → (list[LogLine], bool)
   - probe_external_reachability(host) — DNS → TCP → HTTPS → /healthz/deep
-  - is_live_migration_in_window(incident) — проверка Live Migration ±300s
-  - instance_age_seconds_cached(instance) — возраст VM с TTL-кэшем
 
 Requirements: 2.1–2.5, 2.9, 11.2, 11.3
 """
 
 import logging
 import socket
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 
 import dns.resolver
 import httpx
@@ -394,150 +392,6 @@ def probe_external_reachability(host: str) -> dict:
         result["healthz_error"] = str(exc)
 
     return result
-
-
-# ---------------------------------------------------------------------------
-# Live Migration detection (Req 9.2)
-# ---------------------------------------------------------------------------
-
-
-def is_live_migration_in_window(incident: Incident) -> bool:
-    """Check if a Live Migration event occurred within ±LIVE_MIGRATION_WINDOW_SEC.
-
-    Queries Cloud Logging for `compute.instances.migrateOnHostMaintenance`
-    or `compute.instances.hostError` events in the window around
-    incident.started_at.
-
-    On API error, returns False (allow processing to continue).
-
-    Args:
-        incident: The incident to check.
-
-    Returns:
-        True if live migration detected in window, False otherwise.
-    """
-    try:
-        from .settings import settings
-    except ImportError:
-        from settings import settings  # type: ignore[no-redef]
-
-    window_sec = settings.live_migration_window_sec
-    # resource.labels.instance_id in audit logs is the numeric GCE id;
-    # filtering it by VM name never matches.
-    instance_id = incident.resource.get("instance_id", "")
-    if not instance_id:
-        return False
-
-    project_id = settings.project_id
-    since = incident.started_at - timedelta(seconds=window_sec)
-    until = incident.started_at + timedelta(seconds=window_sec)
-
-    filter_str = (
-        f'resource.type="gce_instance" '
-        f'AND protoPayload.methodName=('
-        f'"compute.instances.migrateOnHostMaintenance" '
-        f'OR "compute.instances.hostError"'
-        f') '
-        f'AND resource.labels.instance_id="{instance_id}" '
-        f'AND timestamp>="{since.isoformat()}" '
-        f'AND timestamp<="{until.isoformat()}"'
-    )
-
-    try:
-        client = _get_logging_client(project_id)
-        entries = client.list_entries(
-            filter_=filter_str,
-            page_size=1,
-        )
-        for _ in entries:
-            return True
-        return False
-    except Exception as exc:
-        logger.warning(
-            "Live migration check failed: %s",
-            str(exc),
-            extra={"event": "live_migration_check_error"},
-        )
-        return False
-
-
-# ---------------------------------------------------------------------------
-# Instance age with TTL cache (Req 9.3, 7.8)
-# ---------------------------------------------------------------------------
-
-_instance_age_cache: dict[str, tuple[float, datetime]] = {}
-
-
-def instance_age_seconds_cached(incident: Incident) -> float | None:
-    """Get VM instance age in seconds, with per-instance TTL cache.
-
-    Uses Compute API to fetch creation_timestamp. Caches result for
-    INSTANCE_CACHE_TTL_SEC (default 60s) to avoid API throttling.
-
-    On API error, returns None (allow processing to continue).
-
-    Args:
-        incident: The incident containing resource.vm.
-
-    Returns:
-        Age in seconds, or None if VM name not available or API error.
-    """
-    try:
-        from .settings import settings
-    except ImportError:
-        from settings import settings  # type: ignore[no-redef]
-
-    vm_name = incident.resource.get("vm", "")
-    if not vm_name:
-        return None
-
-    now = datetime.now(tz=timezone.utc)
-    cache_ttl = settings.instance_cache_ttl_sec
-
-    # Check cache
-    if vm_name in _instance_age_cache:
-        cached_age, cached_at = _instance_age_cache[vm_name]
-        if (now - cached_at).total_seconds() < cache_ttl:
-            logger.info(
-                "Compute API cache hit",
-                extra={"event": "compute_api_call", "cache_hit": True},
-            )
-            # Recalculate age based on original creation time
-            creation_time = cached_at - timedelta(seconds=cached_age)
-            return (now - creation_time).total_seconds()
-
-    # Cache miss — call Compute API
-    logger.info(
-        "Compute API cache miss",
-        extra={"event": "compute_api_call", "cache_hit": False},
-    )
-
-    try:
-        from google.cloud import compute_v1
-
-        client = compute_v1.InstancesClient()
-        instance = client.get(
-            project=settings.project_id,
-            zone=settings.default_zone,
-            instance=vm_name,
-        )
-        creation_ts = instance.creation_timestamp
-        if creation_ts:
-            # Parse creation timestamp
-            creation_dt = datetime.fromisoformat(
-                creation_ts.replace("Z", "+00:00")
-            )
-            age = (now - creation_dt).total_seconds()
-            _instance_age_cache[vm_name] = (age, now)
-            return age
-        return None
-    except Exception as exc:
-        logger.warning(
-            "Instance age lookup failed: %s",
-            str(exc),
-            extra={"event": "compute_api_error", "vm": vm_name},
-        )
-        return None
 
 
 # ---------------------------------------------------------------------------

@@ -35,12 +35,7 @@ import functions_framework
 
 try:
     from .alerts import parse_alert
-    from .context import (
-        gather_context,
-        instance_age_seconds_cached,
-        is_live_migration_in_window,
-        truncate_context,
-    )
+    from .context import gather_context, truncate_context
     from .llm import analyze_with_llm
     from .logsetup import setup_logging
     from .notify import (
@@ -62,15 +57,11 @@ try:
         today_llm_diagnoses,
         unmark_seen,
     )
+    from .suppression import GcpVmFacts, decide
 except ImportError:
     # Cloud Functions Gen2 runs main.py as top-level script (no package context)
     from alerts import parse_alert  # type: ignore[no-redef]
-    from context import (  # type: ignore[no-redef]
-        gather_context,
-        instance_age_seconds_cached,
-        is_live_migration_in_window,
-        truncate_context,
-    )
+    from context import gather_context, truncate_context  # type: ignore[no-redef]
     from llm import analyze_with_llm  # type: ignore[no-redef]
     from logsetup import setup_logging  # type: ignore[no-redef]
     from notify import (  # type: ignore[no-redef]
@@ -92,9 +83,13 @@ except ImportError:
         today_llm_diagnoses,
         unmark_seen,
     )
+    from suppression import GcpVmFacts, decide  # type: ignore[no-redef]
 
 setup_logging()
 logger = logging.getLogger(__name__)
+
+# Facts about VMs for suppression; tests replace it with a fake.
+vm_facts = GcpVmFacts()
 
 
 def _extract_payload(cloud_event: Any) -> Any:
@@ -205,24 +200,17 @@ def sre_agent(cloud_event: Any) -> str:
     mark_seen(incident.id)
 
     # ─── Layer 2: Suppression (Req 9.2, 9.3) ─────────────────────────
-    # 2a: Live Migration ±300s
-    if is_live_migration_in_window(incident):
+    # Live Migration ±300s, then bootstrap grace (see suppression.py)
+    suppressed = decide(incident, vm_facts)
+    if suppressed is not None:
         if settings.notify_suppressed:
-            notify_telegram_brief(incident, "live_migration")
-        persist_diagnosis_skipped(incident, "live_migration")
-        _log_suppressed(incident, "live_migration")
-        return "suppressed:live_migration"
-
-    # 2b: Bootstrap grace — instance age < BOOTSTRAP_GRACE_SECONDS
-    #     Only for external_unreachable and n8n_error kinds
-    if incident.kind in ("external_unreachable", "n8n_error"):
-        vm_age = instance_age_seconds_cached(incident)
-        if vm_age is not None and vm_age < settings.bootstrap_grace_seconds:
-            if settings.notify_suppressed:
-                notify_telegram_brief(incident, "bootstrap_grace", vm_age=vm_age)
-            persist_diagnosis_skipped(incident, "bootstrap_grace")
-            _log_suppressed(incident, "bootstrap_grace")
-            return "suppressed:bootstrap_grace"
+            if suppressed.vm_age is not None:
+                notify_telegram_brief(incident, suppressed.reason, vm_age=int(suppressed.vm_age))
+            else:
+                notify_telegram_brief(incident, suppressed.reason)
+        persist_diagnosis_skipped(incident, suppressed.reason)
+        _log_suppressed(incident, suppressed.reason)
+        return f"suppressed:{suppressed.reason}"
 
     # ─── Layer 3: Correlation (Req 9.1) ───────────────────────────────
     # A correlated signal is not diagnosed again, but if it outranks the
