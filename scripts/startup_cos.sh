@@ -693,7 +693,7 @@ chmod 600 "$COMPOSE_DIR/.env"
 log_step "Starting Postgres"
 $COMPOSE_CMD up -d postgres || {
   echo "❌ $COMPOSE_CMD up postgres failed"
-  $COMPOSE_CMD logs --no-log-prefix -n 50 postgres 2>/dev/null || docker logs --tail 50 postgres 2>/dev/null || true
+  $COMPOSE_CMD logs --no-log-prefix -n 50 postgres 2>/dev/null || docker logs --tail 50 n8n-postgres-1 2>/dev/null || true
   exit 1
 }
 
@@ -713,14 +713,14 @@ done
 
 if [ "$READY" != "true" ]; then
   echo "❌ Postgres not ready"
-  $COMPOSE_CMD logs --no-log-prefix -n 50 postgres 2>/dev/null || docker logs --tail 50 postgres 2>/dev/null || true
+  $COMPOSE_CMD logs --no-log-prefix -n 50 postgres 2>/dev/null || docker logs --tail 50 n8n-postgres-1 2>/dev/null || true
   exit 1
 fi
 
 log_step "Starting Application Containers"
 $COMPOSE_CMD up -d n8n cloudflared healthz-sidecar || {
   echo "❌ $COMPOSE_CMD up apps failed"
-  $COMPOSE_CMD logs --no-log-prefix -n 100 2>/dev/null || docker logs --tail 100 n8n 2>/dev/null || true
+  $COMPOSE_CMD logs --no-log-prefix -n 100 2>/dev/null || docker logs --tail 100 n8n-n8n-1 2>/dev/null || true
   exit 1
 }
 
