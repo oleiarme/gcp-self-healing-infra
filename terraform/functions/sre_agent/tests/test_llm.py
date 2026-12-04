@@ -402,3 +402,43 @@ class TestTimeoutConfiguration:
         assert 30 in call_args[0] or call_args.kwargs.get("timeout") == 30 or any(
             arg == 30 for arg in call_args[0]
         )
+
+
+# --- Tests: Gemini API key must never appear in URL or error text ---
+
+
+class TestGeminiKeyNotLeaked:
+    """The Gemini key goes in the x-goog-api-key header, not in the URL.
+
+    Why: on a 4xx/5xx httpx puts the full request URL into str(exc).
+    main.py forwards that text to Cloud Logging and to Telegram as
+    "[llm down: ...]", so a key in the URL leaks on every Gemini failure.
+    """
+
+    SECRET = "AIzaSy-test-secret-key-0000000000000"
+
+    @pytest.mark.parametrize("status", [400, 403, 500, 503])
+    def test_error_text_and_url_do_not_contain_key(self, status):
+        import httpx
+        import respx
+
+        from sre_agent.llm import _call_gemini
+
+        with respx.mock(assert_all_called=True) as router:
+            route = router.post(
+                url__regex=r"https://generativelanguage\.googleapis\.com/.*"
+            ).mock(return_value=httpx.Response(status, json={"error": {}}))
+
+            with pytest.raises(httpx.HTTPStatusError) as exc_info:
+                _call_gemini(
+                    system="s",
+                    user="u",
+                    model="gemini-1.5-flash-002",
+                    timeout=5,
+                    api_key=self.SECRET,
+                )
+
+        request = route.calls.last.request
+        assert self.SECRET not in str(request.url)
+        assert self.SECRET not in str(exc_info.value)
+        assert request.headers["x-goog-api-key"] == self.SECRET
