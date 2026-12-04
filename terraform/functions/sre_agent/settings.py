@@ -56,6 +56,8 @@ class Settings(BaseSettings):
     # ─── Telegram ─────────────────────────────────────────────────────
     tg_bot_token: str = ""
     tg_chat_id: str = ""
+    # Forum topic (message_thread_id); empty = main chat.
+    tg_thread_id: str = ""
     # Brief "Подавлено: …" messages for live-migration / bootstrap-grace
     # suppressions. Off by default: every scheduled morning start produced one.
     notify_suppressed: bool = False
