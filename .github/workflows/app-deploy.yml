@@ -185,5 +185,5 @@ jobs:
               sudo docker ps --filter name=n8n --filter name=cloudflared
               echo ''
               echo '=== n8n logs (last 10 lines) ==='
-              sudo docker logs --tail=10 n8n
+              sudo docker logs --tail=10 n8n-n8n-1
             "

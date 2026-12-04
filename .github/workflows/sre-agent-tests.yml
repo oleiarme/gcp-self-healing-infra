@@ -4,9 +4,19 @@ on:
   push:
     paths:
       - 'terraform/functions/sre_agent/**'
+      - 'terraform/sre_agent.tf'
+      - 'terraform/main.tf'
+      - 'scripts/startup_cos.sh'
+      - 'scripts/healthz-sidecar/healthz_server.py'
+      - '.github/workflows/sre-agent-tests.yml'
   pull_request:
     paths:
       - 'terraform/functions/sre_agent/**'
+      - 'terraform/sre_agent.tf'
+      - 'terraform/main.tf'
+      - 'scripts/startup_cos.sh'
+      - 'scripts/healthz-sidecar/healthz_server.py'
+      - '.github/workflows/sre-agent-tests.yml'
   workflow_dispatch:
 
 jobs:
@@ -38,6 +48,7 @@ jobs:
             --tb=short \
             --cov=sre_agent \
             --cov-report=term-missing \
+            --cov-report=html \
             --cov-fail-under=70 \
             -q
 
