@@ -219,8 +219,12 @@ resource "google_monitoring_alert_policy" "slo_slow_burn" {
 }
 
 # ------------------------------------------------------------
-# Log-based metric — startup script CRITICAL lines
+# Log-based metric — startup script CRITICAL lines (Ubuntu legacy)
 # ------------------------------------------------------------
+# On Ubuntu VMs (scripts/startup.sh), Ops Agent shipped /var/log/startup.log
+# under logName "startup_log". On COS (scripts/startup_cos.sh), Ops Agent is
+# absent and startup logs stay in local /var/log/startup.log; startup failures
+# surface via healthz/MIG auto-heal instead. Kept for backwards compatibility.
 
 resource "google_logging_metric" "n8n_startup_critical" {
   name    = "n8n/startup_critical"
@@ -274,7 +278,7 @@ resource "google_monitoring_alert_policy" "startup_critical" {
     auto_close = "3600s"
   }
   documentation {
-    content   = "scripts/startup.sh hit the terminal 'CRITICAL: startup failed' branch (either n8n, cloudflared, or both did not become healthy in 10 min; the log message names the component). ${local.runbook_url_md} §2 covers boot-loop triage."
+    content   = "Legacy Ubuntu startup alert: scripts/startup.sh wrote 'CRITICAL: startup failed' to startup_log via Ops Agent. On COS (scripts/startup_cos.sh), check /var/log/startup.log via serial console or SSH; ${local.runbook_url_md} §2 covers boot-loop triage."
     mime_type = "text/markdown"
   }
 }
@@ -343,19 +347,11 @@ resource "google_monitoring_alert_policy" "backup_critical" {
 # ------------------------------------------------------------
 # Log-ingestion liveness (Phase 4 follow-up)
 # ------------------------------------------------------------
-# A log-based metric only emits a datapoint when matching log lines are
-# ingested. The startup_critical alert above therefore has a silent-
-# failure mode: if the Ops Agent is broken (startup.sh install is
-# non-fatal with `|| echo WARNING`), the VM can go completely offline
-# and we will never see a CRITICAL datapoint — instead of firing an
-# alert, the metric just goes quiet. This alert watches for the healthy
-# signal going missing, not for the CRITICAL signal appearing.
-#
-# The condition trips when the `startup_log` logName source has produced
-# zero entries for 24 hours, which is long enough that a legitimate
-# cold-start window (≤17m) never trips it but a missing Ops Agent does.
-# Lookback and threshold are deliberately generous — this is a last-
-# resort "observability is dead" signal, not a per-incident pager.
+# Watches for COS built-in Cloud Logging (`google-logging-enabled = "true"`,
+# logName `cos_system`) going silent. When the VM is running, dockerd and
+# systemd emit entries into `cos_system` continuously. Even with the 12.5h
+# nightly shutdown (20:00–08:30 UTC), a 24h window (`84600s`) never trips
+# during normal operation, while catching a broken fluent-bit logger on COS.
 resource "google_monitoring_alert_policy" "log_ingestion_absent" {
   display_name = "n8n log ingestion absent — observability silently dead?"
   severity     = "CRITICAL"
@@ -366,9 +362,9 @@ resource "google_monitoring_alert_policy" "log_ingestion_absent" {
   }
 
   conditions {
-    display_name = "no startup_log entries ingested for 24h"
+    display_name = "no cos_system entries ingested for 24h"
     condition_absent {
-      filter   = "metric.type=\"logging.googleapis.com/log_entry_count\" resource.type=\"gce_instance\" metric.label.\"log\"=\"startup_log\""
+      filter   = "metric.type=\"logging.googleapis.com/log_entry_count\" resource.type=\"gce_instance\" metric.label.\"log\"=\"cos_system\""
       duration = "84600s" # 24h
       trigger {
         count = 1
@@ -386,7 +382,7 @@ resource "google_monitoring_alert_policy" "log_ingestion_absent" {
     auto_close = "86400s"
   }
   documentation {
-    content   = "Ops Agent is likely broken on the n8n VM — no startup_log entries have been ingested for 24h. Without log ingestion the startup_critical alert above cannot fire, which is a silent observability gap. ${local.runbook_url_md} §2 covers Ops Agent diagnosis (journalctl -u google-cloud-ops-agent)."
+    content   = "COS Cloud Logging (`cos_system`) produced zero entries for 24h (longer than the 12.5h nightly VM stop). Check metadata `google-logging-enabled=true` and `journalctl -u google-fluentd` / `fluent-bit` on the COS VM. ${local.runbook_url_md} §2."
     mime_type = "text/markdown"
   }
 }

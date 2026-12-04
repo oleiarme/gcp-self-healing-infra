@@ -28,9 +28,9 @@ When the Gemini API key is compromised, or on a scheduled rotation, update the s
 
 * **Owner**: SRE on-call rotation (PagerDuty: sre-primary)
 * **Duration**: 5 minutes
-* **Success**: New secret version created in Secret Manager and `sre-agent` Cloud Function is recreated
-* **Failure**: Cloud Function fails to start or log shows permission/authentication error
-* **Rollback**: Restore previous secret version using `gcloud secrets versions enable` and recreate Cloud Function instance
+* **Success**: New secret version created in Secret Manager and a new `sre-agent` Cloud Run revision is serving
+* **Failure**: Service fails to start or log shows permission/authentication error
+* **Rollback**: Restore previous secret version using `gcloud secrets versions enable` and roll out a new Cloud Run revision
 * **Escalation**: Lead SRE (@lead-sre)
 
 ### Action Steps
@@ -39,17 +39,17 @@ When the Gemini API key is compromised, or on a scheduled rotation, update the s
    ```bash
    echo -n "NEW_KEY_HERE" | gcloud secrets versions add sre-agent-llm-key --data-file=- --project="<YOUR_PROJECT_ID>"
    ```
-3. Recreate the Cloud Function instances to pick up the updated secret version:
+3. Force a new Cloud Run revision so `sre-agent` picks up `latest` immediately:
    ```bash
-   gcloud compute instances reset sre-agent --zone=us-central1-a --project="<YOUR_PROJECT_ID>"
+   gcloud run services update sre-agent --region=us-central1 --project="<YOUR_PROJECT_ID>" --update-env-vars="KEY_ROTATED_AT=$(date -u +%Y-%m-%d)"
    ```
-   *(Note: The Cloud Function pulls `latest` version on start. Cloud Function instances will naturally recycle, but manually recreating or redeploying guarantees instant pickup.)*
+   *(Note: The Cloud Run service pulls the `latest` version on container start. Existing warm containers recycle naturally, so updating an env var forces an immediate rollout.)*
 
 ---
 
 ## Step 3: Troubleshoot Diagnosis Failures
 
-Diagnose the agent if the `sre_agent_health_degraded` alert fires (indicating >5 diagnosis failures in 60 minutes).
+Diagnose the agent if the `sre_agent_health_degraded` alert fires (indicating >5 HTTP 5xx responses in 60 minutes on Cloud Run service `sre-agent`).
 
 * **Owner**: SRE on-call rotation (PagerDuty: sre-primary)
 * **Duration**: 10 minutes
