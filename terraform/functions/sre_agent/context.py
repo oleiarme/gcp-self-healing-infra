@@ -52,6 +52,18 @@ def _get_metrics_client() -> monitoring_v3.MetricServiceClient:
     return _metrics
 
 
+# docker compose project name on the VM (startup_cos.sh): containers are
+# named n8n-<service>-1.
+_COMPOSE_PROJECT = "n8n"
+
+
+def _entry_text(payload) -> str:
+    """Log line text: jsonPayload.message for structured entries, else str()."""
+    if isinstance(payload, dict) and isinstance(payload.get("message"), str):
+        return payload["message"].rstrip("\n")
+    return str(payload)
+
+
 def get_logs(
     project_id: str,
     container_name: str,
@@ -80,11 +92,16 @@ def get_logs(
 
     # Гетерогенный фильтр: матчит и Ubuntu (Ops Agent → labels."container_name"),
     # и COS (built-in fluent-bit → jsonPayload.container.name).
+    # Production COS actually writes logName cos_containers with the Docker
+    # name (compose project "n8n" → n8n-<service>-1) in
+    # jsonPayload."cos.googleapis.com/container_name" (checked 2026-12-04).
+    docker_name = f"{_COMPOSE_PROJECT}-{container_name}-1"
     filter_str = (
         f'resource.type="gce_instance" '
         f"AND ("
         f'labels."container_name"="{container_name}" '
-        f'OR jsonPayload.container.name="{container_name}"'
+        f'OR jsonPayload.container.name="{container_name}" '
+        f'OR jsonPayload."cos.googleapis.com/container_name"="{docker_name}"'
         f") "
         f'AND timestamp>="{iso}"'
     )
@@ -104,7 +121,7 @@ def get_logs(
             out.append(
                 LogLine(
                     timestamp=entry.timestamp,
-                    text=str(entry.payload)[:2000],
+                    text=_entry_text(entry.payload)[:2000],
                     container=container_name,
                 )
             )
