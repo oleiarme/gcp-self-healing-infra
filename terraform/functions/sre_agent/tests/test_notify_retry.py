@@ -94,7 +94,7 @@ def test_returns_none_when_telegram_down(_sleep):
 # --- main.py: failed delivery triggers a Pub/Sub retry ---
 
 
-def _run_main_with_notify(notify_result):
+def _run_main_with_notify(notify_result, stored=None):
     incident = _incident()
     with patch("sre_agent.main.settings") as s, \
          patch("sre_agent.main.parse_alert", return_value=incident), \
@@ -104,8 +104,9 @@ def _run_main_with_notify(notify_result):
          patch("sre_agent.main.is_live_migration_in_window", return_value=False), \
          patch("sre_agent.main.instance_age_seconds_cached", return_value=5000), \
          patch("sre_agent.main.find_or_create_incident_window", return_value=("win-1", False)), \
-         patch("sre_agent.main._process_with_timeout", return_value=_diagnosis()), \
-         patch("sre_agent.main.notify_telegram", return_value=notify_result), \
+         patch("sre_agent.main.find_diagnosis", return_value=stored), \
+         patch("sre_agent.main._process_with_timeout", return_value=_diagnosis()) as process, \
+         patch("sre_agent.main.notify_telegram", return_value=notify_result) as notify, \
          patch("sre_agent.main.persist_diagnosis") as persist:
         s.enabled = True
         from sre_agent.main import sre_agent
@@ -116,6 +117,7 @@ def _run_main_with_notify(notify_result):
             outcome = sre_agent(cloud_event)
         except Exception as exc:  # noqa: BLE001
             outcome = exc
+    _run_main_with_notify.last = {"process": process, "notify": notify}
     return outcome, unmark, persist, incident
 
 
@@ -124,6 +126,20 @@ def test_failed_delivery_raises_and_releases_dedup():
 
     assert isinstance(outcome, Exception)  # non-"ok" → Pub/Sub redelivers
     unmark.assert_called_once_with(incident.id)
+    # Persisted before sending: today's LLM count and cost see this
+    # diagnosis, and the retry can reuse it instead of paying again.
+    persist.assert_called_once_with(_diagnosis(), "win-1", incident_id=incident.id)
+
+
+def test_retry_reuses_stored_diagnosis_without_new_llm_call():
+    stored = _diagnosis().model_copy(update={"model": "gemini-1.5-flash-002"})
+
+    outcome, _, persist, _ = _run_main_with_notify({"ok": True}, stored=stored)
+
+    assert outcome == "ok"
+    calls = _run_main_with_notify.last
+    calls["process"].assert_not_called()
+    assert calls["notify"].call_args.args[1] == stored
     persist.assert_not_called()
 
 
@@ -179,3 +195,64 @@ def test_unmark_seen_deletes_dedup_doc(mock_get_db):
     db.collection.assert_called_with("incidents")
     db.collection.return_value.document.assert_called_with("inc-retry-001")
     db.collection.return_value.document.return_value.delete.assert_called_once()
+
+
+# --- Telegram length limit ---
+
+
+@patch("sre_agent.notify.time.sleep")
+def test_long_diagnosis_truncated_to_telegram_limit(_sleep):
+    """Text over 4096 chars gets HTTP 400 every time; retrying never helps."""
+    import json
+
+    from sre_agent.notify import notify_telegram
+
+    long_diag = _diagnosis().model_copy(update={"hypothesis": "x" * 10_000})
+
+    def reply(request):
+        if len(json.loads(request.content)["text"]) > 4096:
+            return httpx.Response(400, json={"ok": False, "description": "message is too long"})
+        return httpx.Response(200, json={"ok": True})
+
+    with patch("sre_agent.notify.settings", _tg_settings()), respx.mock() as router:
+        router.post(TG_URL).mock(side_effect=reply)
+        assert notify_telegram(_incident(), long_diag, "win-1") == {"ok": True}
+
+
+# --- store.py: diagnosis keyed by incident for reuse ---
+
+
+@patch("sre_agent.store._get_db")
+def test_persist_diagnosis_records_incident_id(mock_get_db):
+    from sre_agent.store import persist_diagnosis
+
+    db = MagicMock()
+    mock_get_db.return_value = db
+    persist_diagnosis(_diagnosis(), "win-1", incident_id="inc-retry-001")
+
+    assert db.collection.return_value.add.call_args.args[0]["incident_id"] == "inc-retry-001"
+
+
+@patch("sre_agent.store._get_db")
+def test_find_diagnosis_round_trip(mock_get_db):
+    from sre_agent.store import find_diagnosis
+
+    db = MagicMock()
+    mock_get_db.return_value = db
+    doc = MagicMock()
+    doc.to_dict.return_value = {
+        **_diagnosis().model_dump(),
+        "incident_id": "inc-retry-001",
+        "correlation_id": "win-1",
+        "ttl_expires_at": datetime(2027, 1, 1, tzinfo=timezone.utc),
+    }
+    db.collection.return_value.where.return_value.limit.return_value.stream.return_value = iter([doc])
+
+    assert find_diagnosis("inc-retry-001") == _diagnosis()
+
+
+@patch("sre_agent.store._get_db", side_effect=RuntimeError("firestore down"))
+def test_find_diagnosis_none_on_error(_db):
+    from sre_agent.store import find_diagnosis
+
+    assert find_diagnosis("inc-retry-001") is None

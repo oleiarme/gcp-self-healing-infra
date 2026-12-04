@@ -52,6 +52,7 @@ try:
     from .rules import rule_based_diagnose
     from .settings import settings
     from .store import (
+        find_diagnosis,
         find_or_create_incident_window,
         is_duplicate,
         mark_seen,
@@ -81,6 +82,7 @@ except ImportError:
     from rules import rule_based_diagnose  # type: ignore[no-redef]
     from settings import settings  # type: ignore[no-redef]
     from store import (  # type: ignore[no-redef]
+        find_diagnosis,
         find_or_create_incident_window,
         is_duplicate,
         mark_seen,
@@ -234,10 +236,17 @@ def sre_agent(cloud_event: Any) -> str:
         return "correlated"
 
     # ─── Layer 4: gather + redact + truncate + LLM/fallback ───────────
-    # Use a timeout guard for the processing phase
-    diagnosis = _process_with_timeout(incident, correlation_id)
+    # A redelivery after a failed send reuses the stored diagnosis: no
+    # second gather, no second paid LLM call.
+    diagnosis = find_diagnosis(incident.id)
+    if diagnosis is None:
+        # Use a timeout guard for the processing phase
+        diagnosis = _process_with_timeout(incident, correlation_id)
+        # Persist before sending, so today's LLM count and cost include
+        # this diagnosis even if Telegram fails.
+        persist_diagnosis(diagnosis, correlation_id, incident_id=incident.id)
 
-    # ─── Layer 5: notify + persist ────────────────────────────────────
+    # ─── Layer 5: notify ──────────────────────────────────────────────
     if notify_telegram(incident, diagnosis, correlation_id) is None:
         # Not delivered: release the dedup mark and fail the invocation so
         # Pub/Sub redelivers (RETRY_POLICY_RETRY, 24 h topic retention).
@@ -247,7 +256,6 @@ def sre_agent(cloud_event: Any) -> str:
             extra={"event": "notify_retry", "incident_id": incident.id},
         )
         raise RuntimeError(f"telegram delivery failed for {incident.id}")
-    persist_diagnosis(diagnosis, correlation_id)
 
     return "ok"
 

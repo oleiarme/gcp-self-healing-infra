@@ -32,6 +32,9 @@ logger = logging.getLogger(__name__)
 # MarkdownV2 special characters that must be escaped
 _MARKDOWN_V2_SPECIAL = r"_*[]()~`>#+-=|{}.!"
 
+# Bot API sendMessage limit on text length.
+_TELEGRAM_MAX_CHARS = 4096
+
 
 def _escape_markdown_v2(text: str) -> str:
     """Escape special characters for Telegram MarkdownV2 format.
@@ -185,6 +188,9 @@ def notify_telegram(
     )
     if diagnosis.suggested_command:
         plain += f"\n{diagnosis.suggested_command}"
+    # Telegram rejects text over 4096 chars with HTTP 400 on every retry.
+    if len(plain) > _TELEGRAM_MAX_CHARS:
+        plain = plain[: _TELEGRAM_MAX_CHARS - 1] + "…"
     return _send_telegram_message(plain, incident_id=incident.id, parse_mode=None)
 
 
