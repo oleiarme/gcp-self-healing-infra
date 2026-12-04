@@ -119,8 +119,11 @@ def _call_gemini(
     """
     url = (
         f"https://generativelanguage.googleapis.com/v1beta/models/{model}"
-        f":generateContent?key={api_key}"
+        f":generateContent"
     )
+    # Key goes in a header, not ?key=: httpx puts the full URL into
+    # HTTPStatusError text, which main.py sends to logs and Telegram.
+    headers = {"x-goog-api-key": api_key}
     payload = {
         "system_instruction": {"parts": [{"text": system}]},
         "contents": [{"parts": [{"text": user}]}],
@@ -132,7 +135,7 @@ def _call_gemini(
     }
 
     with httpx.Client(timeout=timeout) as client:
-        response = client.post(url, json=payload)
+        response = client.post(url, json=payload, headers=headers)
         response.raise_for_status()
 
     data = response.json()
