@@ -593,7 +593,7 @@ A post-mortem (using [`docs/postmortems/TEMPLATE.md`](docs/postmortems/TEMPLATE.
 
 Incident playbook for the SRE auto-diagnostics Cloud Function (`sre-agent`).
 
-**Architecture context:** The SRE Agent runs as a Cloud Function Gen2 triggered by Pub/Sub message publishing on `sre-incidents`. It queries Cloud Logging/Monitoring, calls the Gemini LLM for diagnosis, and posts reports to Telegram. It uses Firestore (Datastore mode) for idempotency dedup, cross-incident correlation, and cost tracking.
+**Architecture context:** The SRE Agent runs as a Cloud Function Gen2 triggered by Pub/Sub message publishing on `sre-incidents`. It queries Cloud Logging/Monitoring, calls the Gemini LLM for diagnosis, and posts reports to Telegram. It uses Firestore (Native mode, `(default)` database, `terraform/firestore.tf`) for idempotency dedup, cross-incident correlation, and cost tracking.
 
 ---
 
