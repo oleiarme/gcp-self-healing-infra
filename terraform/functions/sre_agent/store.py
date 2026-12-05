@@ -20,6 +20,7 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING
 
 from google.cloud import firestore
+from google.cloud.firestore import FieldFilter
 
 try:
     from .settings import settings
@@ -157,8 +158,8 @@ def today_cost_usd() -> float:
 
         query = (
             db.collection("diagnoses")
-            .where("created_at", ">=", day_start)
-            .where("created_at", "<", day_end)
+            .where(filter=FieldFilter("created_at", ">=", day_start))
+            .where(filter=FieldFilter("created_at", "<", day_end))
         )
 
         total = 0.0
@@ -192,8 +193,8 @@ def today_llm_diagnoses() -> int:
 
         query = (
             db.collection("diagnoses")
-            .where("created_at", ">=", day_start)
-            .where("created_at", "<", day_end)
+            .where(filter=FieldFilter("created_at", ">=", day_start))
+            .where(filter=FieldFilter("created_at", "<", day_end))
         )
         return sum(
             1
@@ -269,7 +270,7 @@ def find_diagnosis(incident_id: str) -> "Diagnosis | None":
         query = (
             _get_db()
             .collection("diagnoses")
-            .where("incident_id", "==", incident_id)
+            .where(filter=FieldFilter("incident_id", "==", incident_id))
             .limit(1)
         )
         for doc in query.stream():
@@ -365,9 +366,9 @@ def find_or_create_incident_window(
 
         query = (
             db.collection("incident_windows")
-            .where("resource_key", "==", resource)
-            .where("opened_at", ">=", window_cutoff)
-            .where("opened_at", "<=", now)
+            .where(filter=FieldFilter("resource_key", "==", resource))
+            .where(filter=FieldFilter("opened_at", ">=", window_cutoff))
+            .where(filter=FieldFilter("opened_at", "<=", now))
         )
 
         # Find a matching window within correlation time bounds
@@ -413,6 +414,9 @@ def find_or_create_incident_window(
                 "co_signals": [],
                 "incident_ids": [incident.id],
                 "severity": incident.severity,
+                # Firestore TTL (firestore.tf) deletes the window afterwards;
+                # same 30 days as the diagnoses it is linked to.
+                "ttl_expires_at": now + timedelta(days=30),
             }
             _, doc_ref = db.collection("incident_windows").add(new_window_data)
             log.info(
