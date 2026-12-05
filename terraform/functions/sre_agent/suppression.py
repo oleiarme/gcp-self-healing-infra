@@ -153,9 +153,11 @@ class GcpVmFacts:
     def mig_running_vm(self) -> Vm | None:
         from google.cloud import compute_v1
 
+        # Own event name: compute_api_call feeds the instance-cache hit
+        # ratio (sre_agent/compute_api_calls_total); this lookup is uncached.
         logger.info(
             "Compute API call: MIG instances",
-            extra={"event": "compute_api_call", "cache_hit": False},
+            extra={"event": "mig_instances_lookup"},
         )
         client = compute_v1.RegionInstanceGroupManagersClient()
         booting: Vm | None = None
