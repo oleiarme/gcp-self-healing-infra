@@ -58,6 +58,7 @@ jobs:
       GCP_PROJECT: ${{ vars.TF_VAR_project_id }}
       GCP_REGION: us-central1
       MIG_NAME: n8n-mig
+      STOP_WORKFLOW: n8n-vm-nightly-stop
       N8N_HOST: ${{ vars.TF_VAR_n8n_public_host }}
 
     steps:
@@ -213,9 +214,24 @@ jobs:
             done
           }
 
-          shorten_snooze "n8n planned nightly shutdown" \
+          # The display names are set once in Terraform (main.tf locals
+          # nightly_snooze_*_name) and reach us through the env vars of the
+          # stop workflow that creates the snoozes.
+          snooze_name() {
+            gcloud workflows describe "$STOP_WORKFLOW" \
+              --location="$GCP_REGION" --project="$GCP_PROJECT" \
+              --format="value(userEnvVars.$1)"
+          }
+          FAST_NAME=$(snooze_name SNOOZE_FAST_NAME)
+          SLO_NAME=$(snooze_name SNOOZE_SLO_NAME)
+          if [ -z "$FAST_NAME" ] || [ -z "$SLO_NAME" ]; then
+            echo "::warning::No snooze names in $STOP_WORKFLOW env vars — snoozes are not shortened and end on their own (09:05 / 15:05 Lisbon)"
+            exit 0
+          fi
+
+          shorten_snooze "$FAST_NAME" \
             "$(date -u -d '+10 minutes' +"%Y-%m-%dT%H:%M:%SZ")"
-          shorten_snooze "n8n planned nightly shutdown (SLO windows)" \
+          shorten_snooze "$SLO_NAME" \
             "$(date -u -d '+6 hours 10 minutes' +"%Y-%m-%dT%H:%M:%SZ")"
 
       - name: Send Telegram notification
