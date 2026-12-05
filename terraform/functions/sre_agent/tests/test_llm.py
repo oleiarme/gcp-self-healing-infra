@@ -442,3 +442,46 @@ class TestGeminiKeyNotLeaked:
         assert self.SECRET not in str(request.url)
         assert self.SECRET not in str(exc_info.value)
         assert request.headers["x-goog-api-key"] == self.SECRET
+
+
+# --- Tests: cost of the deployed model ---
+
+
+class TestGeminiUsageAndCost:
+    """The daily budget (LLM_BUDGET_USD_PER_DAY) is enforced on estimated cost.
+
+    Why: an unknown model falls back to _DEFAULT_COST ($1/$4), which hits the
+    cap early; thinking tokens are billed as output, and leaving them out
+    lets a thinking model spend past the cap.
+    """
+
+    def test_deployed_model_has_its_own_price(self):
+        from sre_agent.llm import _estimate_cost
+        from sre_agent.settings import settings
+
+        cost = _estimate_cost({"input": 1_000_000, "output": 1_000_000}, settings.llm_model)
+        assert cost == pytest.approx(0.30 + 2.50)
+
+    def test_thinking_tokens_count_as_output(self):
+        import httpx
+        import respx
+
+        from sre_agent.llm import _call_gemini
+
+        body = {
+            "candidates": [{"content": {"parts": [{"text": "{}"}]}}],
+            "usageMetadata": {
+                "promptTokenCount": 100,
+                "candidatesTokenCount": 20,
+                "thoughtsTokenCount": 300,
+            },
+        }
+        with respx.mock() as router:
+            router.post(url__regex=r"https://generativelanguage\.googleapis\.com/.*").mock(
+                return_value=httpx.Response(200, json=body)
+            )
+            _, usage = _call_gemini(
+                system="s", user="u", model="gemini-3.5-flash-lite", timeout=5, api_key="k"
+            )
+
+        assert usage == {"input": 100, "output": 320}
