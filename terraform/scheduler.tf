@@ -136,6 +136,23 @@ resource "google_workflows_workflow" "vm_nightly_stop" {
     STOP_WINDOW_END_H   = tostring(local.vm_start_hour)
     SNOOZE_FAST_NAME    = local.nightly_snooze_fast_name
     SNOOZE_SLO_NAME     = local.nightly_snooze_slo_name
+    SNOOZE_FAST_END     = local.nightly_snooze_fast_end
+    SNOOZE_SLO_END      = local.nightly_snooze_slo_end
+  }
+
+  lifecycle {
+    # The window check (hour >= start and < stop) only works for a stop
+    # hour after the start hour on the same day.
+    precondition {
+      condition     = local.vm_stop_hour > local.vm_start_hour
+      error_message = "vm_stop_hour must be later than vm_start_hour (same-day window)."
+    }
+    # The fast snooze must outlast the morning start, or the uptime alerts
+    # fire while the VM is still stopped.
+    precondition {
+      condition     = tonumber(substr(local.nightly_snooze_fast_end, 0, 2)) > local.vm_start_hour
+      error_message = "nightly_snooze_fast_end must be after vm_start_hour:30 (the morning start)."
+    }
   }
 
   depends_on = [
