@@ -53,6 +53,10 @@ _COST_TABLE: dict[str, dict[str, float]] = {
     "gemini-2.0-flash": {"input": 0.075, "output": 0.30},
     # ai.google.dev/gemini-api/docs/pricing, paid tier, checked 2026-11-30
     "gemini-2.5-flash-lite": {"input": 0.10, "output": 0.40},
+    # aistudio.google.com/docs/pricing, paid tier, checked 2026-12-05.
+    # On a free-tier key the call costs nothing; the agent still counts this
+    # price, so LLM_BUDGET_USD_PER_DAY stays a cap on runaway calls.
+    "gemini-3.5-flash-lite": {"input": 0.30, "output": 2.50},
     "claude-3-haiku": {"input": 0.80, "output": 4.00},
     "claude-3.5-haiku": {"input": 0.80, "output": 4.00},
     "claude-3-sonnet": {"input": 3.00, "output": 15.00},
@@ -143,7 +147,9 @@ def _call_gemini(
     usage_metadata = data.get("usageMetadata", {})
     usage = {
         "input": usage_metadata.get("promptTokenCount", 0),
-        "output": usage_metadata.get("candidatesTokenCount", 0),
+        # Thinking tokens are billed as output (Gemini 2.5+ pricing page).
+        "output": usage_metadata.get("candidatesTokenCount", 0)
+        + usage_metadata.get("thoughtsTokenCount", 0),
     }
     return text, usage
 
