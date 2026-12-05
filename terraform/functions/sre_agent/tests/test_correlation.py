@@ -749,3 +749,32 @@ class TestEscalationCallback:
             "window-esc-001",
             True,
         )
+
+
+class TestIncidentWindowTtl:
+    """New windows carry ttl_expires_at.
+
+    Why: Firestore TTL (firestore.tf, incident_windows_ttl) deletes only
+    documents that have the field; without it incident_windows grows forever.
+    """
+
+    @patch("sre_agent.store._utcnow")
+    @patch("sre_agent.store._get_db")
+    def test_new_window_expires_after_30_days(self, mock_get_db, mock_utcnow):
+        from sre_agent.store import find_or_create_incident_window
+
+        now = datetime(2026, 6, 15, 10, 0, 0, tzinfo=timezone.utc)
+        mock_utcnow.return_value = now
+        mock_db = MagicMock()
+        mock_get_db.return_value = mock_db
+        mock_query = MagicMock()
+        mock_query.stream.return_value = iter([])
+        mock_db.collection.return_value.where.return_value.where.return_value.where.return_value = mock_query
+        mock_doc_ref = MagicMock()
+        mock_doc_ref.id = "window-ttl"
+        mock_db.collection.return_value.add.return_value = (None, mock_doc_ref)
+
+        find_or_create_incident_window(_make_incident())
+
+        data = mock_db.collection.return_value.add.call_args[0][0]
+        assert data["ttl_expires_at"] == now + timedelta(days=30)
