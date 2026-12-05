@@ -32,6 +32,8 @@ main:
           - window_end_h: ${int(sys.get_env("STOP_WINDOW_END_H"))}
           - snooze_fast_name: ${sys.get_env("SNOOZE_FAST_NAME")}
           - snooze_slo_name: ${sys.get_env("SNOOZE_SLO_NAME")}
+          - snooze_fast_end: ${sys.get_env("SNOOZE_FAST_END")}
+          - snooze_slo_end: ${sys.get_env("SNOOZE_SLO_END")}
           - dry_run: ${default(map.get(a, "dry_run"), false)}
           - force: ${default(map.get(a, "force"), false)}
           - deadline: ${sys.now() + 7200}
@@ -169,21 +171,21 @@ main:
                               - slo: ${list.concat(slo, p.name)}
             - end_times:
                 assign:
-                  # Next 09:05 / 15:05 Lisbon: tomorrow when run in the
-                  # evening, today when run after midnight. Fresh clock (the
-                  # run may have waited), and the UTC offset (0 or 1 h) is
-                  # taken at the target instant, so DST nights are right.
+                  # Fresh clock: the run may have waited for the MIG.
                   - t_now: ${sys.now()}
-                  - h_now: ${int(text.substring(time.format(t_now, "Europe/Lisbon"), 11, 13))}
-                  - base: ${if(h_now < 9, t_now, t_now + 86400)}
-                  - base_date: ${text.substring(time.format(base, "Europe/Lisbon"), 0, 10)}
-                  - fast_guess: ${time.parse(base_date + "T09:05:00Z")}
-                  - fast_off: ${(int(text.substring(time.format(fast_guess, "Europe/Lisbon"), 11, 13)) - 9 + 24) % 24}
-                  - fast_end: ${time.format(fast_guess - fast_off * 3600)}
-                  - slo_guess: ${time.parse(base_date + "T15:05:00Z")}
-                  - slo_off: ${(int(text.substring(time.format(slo_guess, "Europe/Lisbon"), 11, 13)) - 15 + 24) % 24}
-                  - slo_end: ${time.format(slo_guess - slo_off * 3600)}
                   - start: ${time.format(t_now)}
+            - fast_end_at:
+                call: next_lisbon
+                args:
+                  hhmm: ${snooze_fast_end}
+                  t_now: ${t_now}
+                result: fast_end
+            - slo_end_at:
+                call: next_lisbon
+                args:
+                  hhmm: ${snooze_slo_end}
+                  t_now: ${t_now}
+                result: slo_end
             - snooze_fast:
                 switch:
                   - condition: ${len(fast) > 0}
@@ -276,3 +278,26 @@ main:
           seconds: 300
     - again:
         next: list_instances
+
+# Next occurrence of hhmm ("HH:MM", Europe/Lisbon) after t_now, as UTC
+# RFC3339: today while the Lisbon clock is still before hhmm, else
+# tomorrow. Same rule as next_lisbon() in the GitHub "Stop VM" workflow.
+# The day is stepped from local noon, so a DST night (23 h or 25 h) never
+# skips or repeats a date; the UTC offset (0 or 1 h) is taken at the
+# target instant.
+next_lisbon:
+  params: [hhmm, t_now]
+  steps:
+    - calc:
+        assign:
+          - target_hm: ${int(text.substring(hhmm, 0, 2) + text.substring(hhmm, 3, 5))}
+          - target_h: ${int(text.substring(hhmm, 0, 2))}
+          - now_l: ${time.format(t_now, "Europe/Lisbon")}
+          - now_hm: ${int(text.substring(now_l, 11, 13) + text.substring(now_l, 14, 16))}
+          - today_noon: ${time.parse(text.substring(now_l, 0, 10) + "T12:00:00Z")}
+          - day_noon: ${if(now_hm < target_hm, today_noon, today_noon + 86400)}
+          - day: ${text.substring(time.format(day_noon), 0, 10)}
+          - guess: ${time.parse(day + "T" + hhmm + ":00Z")}
+          - off_h: ${(int(text.substring(time.format(guess, "Europe/Lisbon"), 11, 13)) - target_h + 24) % 24}
+    - done:
+        return: ${time.format(guess - off_h * 3600)}

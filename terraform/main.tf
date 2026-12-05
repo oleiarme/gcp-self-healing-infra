@@ -121,6 +121,10 @@ locals {
   # the GitHub "Start VM" workflow finds them by these display names.
   nightly_snooze_fast_name = "n8n planned nightly shutdown"
   nightly_snooze_slo_name  = "n8n planned nightly shutdown (SLO windows)"
+  # Snooze ends (Europe/Lisbon): symptom alerts come back once the 08:30
+  # start is healthy; burn-rate alerts once their 6 h window has aged out.
+  nightly_snooze_fast_end = "09:05"
+  nightly_snooze_slo_end  = "15:05"
 }
 
 # COS image pinned by name (var.cos_image). Resolving `family = "cos-stable"`
