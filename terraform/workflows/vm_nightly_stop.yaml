@@ -24,9 +24,14 @@ main:
     - init:
         assign:
           - project: ${sys.get_env("GOOGLE_CLOUD_PROJECT_ID")}
-          - region: "us-central1"
-          - mig: "n8n-mig"
-          - min_age_s: 2400
+          # Constants come from Terraform (scheduler.tf, user_env_vars).
+          - region: ${sys.get_env("MIG_REGION")}
+          - mig: ${sys.get_env("MIG_NAME")}
+          - min_age_s: ${int(sys.get_env("MIN_AGE_SECONDS"))}
+          - window_start_h: ${int(sys.get_env("STOP_WINDOW_START_H"))}
+          - window_end_h: ${int(sys.get_env("STOP_WINDOW_END_H"))}
+          - snooze_fast_name: ${sys.get_env("SNOOZE_FAST_NAME")}
+          - snooze_slo_name: ${sys.get_env("SNOOZE_SLO_NAME")}
           - dry_run: ${default(map.get(a, "dry_run"), false)}
           - force: ${default(map.get(a, "force"), false)}
           - deadline: ${sys.now() + 7200}
@@ -37,8 +42,8 @@ main:
 
     - window_check:
         switch:
-          - condition: ${not force and hour_lisbon >= 8 and hour_lisbon < 20}
-            return: '${"skip - Lisbon " + now_lisbon + " is outside the 20:00-07:59 stop window"}'
+          - condition: ${not force and hour_lisbon >= window_end_h and hour_lisbon < window_start_h}
+            return: '${"skip - Lisbon " + now_lisbon + " is outside the stop window (" + string(window_start_h) + ":00-" + string(window_end_h) + ":00)"}'
 
     - list_instances:
         try:
@@ -190,7 +195,7 @@ main:
                             auth:
                               type: OAuth2
                             body:
-                              displayName: "n8n planned nightly shutdown"
+                              displayName: ${snooze_fast_name}
                               criteria:
                                 policies: ${fast}
                               interval:
@@ -207,7 +212,7 @@ main:
                             auth:
                               type: OAuth2
                             body:
-                              displayName: "n8n planned nightly shutdown (SLO windows)"
+                              displayName: ${snooze_slo_name}
                               criteria:
                                 policies: ${slo}
                               interval:
@@ -261,7 +266,7 @@ main:
         switch:
           # Never stop a VM in the daytime, e.g. the one the 08:30 start
           # brought up while a late manual run was still waiting.
-          - condition: ${not force and hour_lisbon >= 8 and hour_lisbon < 20}
+          - condition: ${not force and hour_lisbon >= window_end_h and hour_lisbon < window_start_h}
             return: '${"skip - Lisbon " + now_lisbon + " reached the day window while waiting"}'
           - condition: ${sys.now() > deadline}
             raise: "gave up: MIG busy or VM too young for 2 h"
