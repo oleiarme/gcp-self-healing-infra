@@ -17,6 +17,7 @@ import pytest
 import respx
 
 from sre_agent.models import Diagnosis, Incident
+from tests.fake_vm_facts import facts_for
 
 TG_URL = "https://api.telegram.org/botT/sendMessage"
 
@@ -101,8 +102,7 @@ def _run_main_with_notify(notify_result, stored=None):
          patch("sre_agent.main.is_duplicate", return_value=False), \
          patch("sre_agent.main.mark_seen"), \
          patch("sre_agent.main.unmark_seen") as unmark, \
-         patch("sre_agent.main.is_live_migration_in_window", return_value=False), \
-         patch("sre_agent.main.instance_age_seconds_cached", return_value=5000), \
+         patch("sre_agent.main.vm_facts", facts_for(incident, vm_age=5000)), \
          patch("sre_agent.main.find_or_create_incident_window", return_value=("win-1", False)), \
          patch("sre_agent.main.find_diagnosis", return_value=stored), \
          patch("sre_agent.main._process_with_timeout", return_value=_diagnosis()) as process, \

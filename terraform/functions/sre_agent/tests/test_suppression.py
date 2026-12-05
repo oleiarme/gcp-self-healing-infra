@@ -9,9 +9,9 @@ Formally:
     ⇒ ¬LLM.called ∧ outcome ∈ {"suppressed:live_migration", "suppressed:bootstrap_grace"}
 
 Tests verify:
-  1. When is_live_migration_in_window() returns True → LLM NOT called,
+  1. When VmFacts report a live migration at incident start → LLM NOT called,
      brief notification IS sent, result is "suppressed:live_migration".
-  2. When instance_age_seconds_cached() < bootstrap_grace_seconds (1800s)
+  2. When the VM started less than bootstrap_grace_seconds (2400s) ago
      for eligible kinds (external_unreachable, n8n_error) → LLM NOT called,
      brief notification IS sent, result is "suppressed:bootstrap_grace".
 """
@@ -22,6 +22,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from sre_agent.models import Incident
+from tests.fake_vm_facts import NOW, facts_for, frozen_now
 
 
 # --- Helpers ---
@@ -67,18 +68,17 @@ class TestLiveMigrationSuppression:
     """Requirement 9.2: Live Migration in ±300s window suppresses LLM call."""
 
     def test_llm_not_called_when_live_migration_detected(self):
-        """When is_live_migration_in_window returns True, analyze_with_llm is NOT called."""
+        """When a live migration is in the window, analyze_with_llm is NOT called."""
         incident = _make_incident(kind="cpu")
         with patch("sre_agent.main.settings") as mock_settings, \
              patch("sre_agent.main.parse_alert", return_value=incident), \
              patch("sre_agent.main.is_duplicate", return_value=False), \
              patch("sre_agent.main.mark_seen"), \
-             patch("sre_agent.main.is_live_migration_in_window", return_value=True), \
+             patch("sre_agent.main.vm_facts", facts_for(incident, live_migration=True)), \
              patch("sre_agent.main.notify_telegram_brief") as mock_brief, \
              patch("sre_agent.main.persist_diagnosis_skipped"), \
              patch("sre_agent.main.analyze_with_llm") as mock_llm:
             mock_settings.enabled = True
-            mock_settings.bootstrap_grace_seconds = 1800
             from sre_agent.main import sre_agent
 
             result = sre_agent(_make_cloud_event())
@@ -93,11 +93,10 @@ class TestLiveMigrationSuppression:
              patch("sre_agent.main.parse_alert", return_value=incident), \
              patch("sre_agent.main.is_duplicate", return_value=False), \
              patch("sre_agent.main.mark_seen"), \
-             patch("sre_agent.main.is_live_migration_in_window", return_value=True), \
+             patch("sre_agent.main.vm_facts", facts_for(incident, live_migration=True)), \
              patch("sre_agent.main.notify_telegram_brief") as mock_brief, \
              patch("sre_agent.main.persist_diagnosis_skipped"):
             mock_settings.enabled = True
-            mock_settings.bootstrap_grace_seconds = 1800
             from sre_agent.main import sre_agent
 
             sre_agent(_make_cloud_event())
@@ -111,11 +110,10 @@ class TestLiveMigrationSuppression:
              patch("sre_agent.main.parse_alert", return_value=incident), \
              patch("sre_agent.main.is_duplicate", return_value=False), \
              patch("sre_agent.main.mark_seen"), \
-             patch("sre_agent.main.is_live_migration_in_window", return_value=True), \
+             patch("sre_agent.main.vm_facts", facts_for(incident, live_migration=True)), \
              patch("sre_agent.main.notify_telegram_brief"), \
              patch("sre_agent.main.persist_diagnosis_skipped") as mock_skip:
             mock_settings.enabled = True
-            mock_settings.bootstrap_grace_seconds = 1800
             from sre_agent.main import sre_agent
 
             sre_agent(_make_cloud_event())
@@ -129,12 +127,11 @@ class TestLiveMigrationSuppression:
              patch("sre_agent.main.parse_alert", return_value=incident), \
              patch("sre_agent.main.is_duplicate", return_value=False), \
              patch("sre_agent.main.mark_seen"), \
-             patch("sre_agent.main.is_live_migration_in_window", return_value=True), \
+             patch("sre_agent.main.vm_facts", facts_for(incident, live_migration=True)), \
              patch("sre_agent.main.notify_telegram_brief"), \
              patch("sre_agent.main.persist_diagnosis_skipped"), \
              patch("sre_agent.main.gather_context") as mock_gather:
             mock_settings.enabled = True
-            mock_settings.bootstrap_grace_seconds = 1800
             from sre_agent.main import sre_agent
 
             sre_agent(_make_cloud_event())
@@ -149,19 +146,17 @@ class TestBootstrapGraceSuppression:
     """Requirement 9.3: Instance age < BOOTSTRAP_GRACE_SECONDS suppresses LLM for eligible kinds."""
 
     def test_llm_not_called_when_instance_young_external_unreachable(self):
-        """external_unreachable with vm_age < 1800s → LLM NOT called."""
+        """external_unreachable with vm_age < 2400s → LLM NOT called."""
         incident = _make_incident(kind="external_unreachable")
         with patch("sre_agent.main.settings") as mock_settings, \
              patch("sre_agent.main.parse_alert", return_value=incident), \
              patch("sre_agent.main.is_duplicate", return_value=False), \
              patch("sre_agent.main.mark_seen"), \
-             patch("sre_agent.main.is_live_migration_in_window", return_value=False), \
-             patch("sre_agent.main.instance_age_seconds_cached", return_value=600), \
+             patch("sre_agent.main.vm_facts", facts_for(incident, vm_age=600)), \
              patch("sre_agent.main.notify_telegram_brief") as mock_brief, \
              patch("sre_agent.main.persist_diagnosis_skipped"), \
              patch("sre_agent.main.analyze_with_llm") as mock_llm:
             mock_settings.enabled = True
-            mock_settings.bootstrap_grace_seconds = 1800
             from sre_agent.main import sre_agent
 
             result = sre_agent(_make_cloud_event())
@@ -170,19 +165,17 @@ class TestBootstrapGraceSuppression:
             mock_llm.assert_not_called()
 
     def test_llm_not_called_when_instance_young_n8n_error(self):
-        """n8n_error with vm_age < 1800s → LLM NOT called."""
+        """n8n_error with vm_age < 2400s → LLM NOT called."""
         incident = _make_incident(kind="n8n_error")
         with patch("sre_agent.main.settings") as mock_settings, \
              patch("sre_agent.main.parse_alert", return_value=incident), \
              patch("sre_agent.main.is_duplicate", return_value=False), \
              patch("sre_agent.main.mark_seen"), \
-             patch("sre_agent.main.is_live_migration_in_window", return_value=False), \
-             patch("sre_agent.main.instance_age_seconds_cached", return_value=120), \
+             patch("sre_agent.main.vm_facts", facts_for(incident, vm_age=120)), \
              patch("sre_agent.main.notify_telegram_brief") as mock_brief, \
              patch("sre_agent.main.persist_diagnosis_skipped"), \
              patch("sre_agent.main.analyze_with_llm") as mock_llm:
             mock_settings.enabled = True
-            mock_settings.bootstrap_grace_seconds = 1800
             from sre_agent.main import sre_agent
 
             result = sre_agent(_make_cloud_event())
@@ -197,17 +190,38 @@ class TestBootstrapGraceSuppression:
              patch("sre_agent.main.parse_alert", return_value=incident), \
              patch("sre_agent.main.is_duplicate", return_value=False), \
              patch("sre_agent.main.mark_seen"), \
-             patch("sre_agent.main.is_live_migration_in_window", return_value=False), \
-             patch("sre_agent.main.instance_age_seconds_cached", return_value=450), \
+             patch("sre_agent.main.vm_facts", facts_for(incident, vm_age=450)), \
              patch("sre_agent.main.notify_telegram_brief") as mock_brief, \
              patch("sre_agent.main.persist_diagnosis_skipped"):
             mock_settings.enabled = True
-            mock_settings.bootstrap_grace_seconds = 1800
             from sre_agent.main import sre_agent
 
             sre_agent(_make_cloud_event())
 
-            mock_brief.assert_called_once_with(incident, "bootstrap_grace", vm_age=450)
+            mock_brief.assert_called_once_with(incident, "bootstrap_grace", vm_age=pytest.approx(450, abs=5))
+            # notify formats it into MarkdownV2 as-is: a float's "." gets a Telegram 400
+            assert isinstance(mock_brief.call_args.kwargs["vm_age"], int)
+
+    def test_brief_text_for_float_vm_age_is_valid_markdown_v2(self):
+        """Fractional VM age must not reach Telegram with an unescaped '.'."""
+        import re
+        incident = _make_incident(kind="external_unreachable")
+        with patch("sre_agent.main.settings") as mock_settings, \
+             patch("sre_agent.main.parse_alert", return_value=incident), \
+             patch("sre_agent.main.is_duplicate", return_value=False), \
+             patch("sre_agent.main.mark_seen"), \
+             patch("sre_agent.main.vm_facts", facts_for(incident, vm_age=600.12)), \
+             patch("sre_agent.notify._send_telegram_message") as mock_send, \
+             patch("sre_agent.main.persist_diagnosis_skipped"):
+            mock_settings.enabled = True
+            mock_settings.notify_suppressed = True
+            from sre_agent.main import sre_agent
+
+            sre_agent(_make_cloud_event())
+
+            text = mock_send.call_args.args[0]
+            assert "vm" in text and "_age" in text
+            assert not re.search(r"(?<!\\)\.", text), text
 
     def test_persist_skipped_on_bootstrap_grace(self):
         """When bootstrap grace suppresses, persist_diagnosis_skipped IS called."""
@@ -216,12 +230,10 @@ class TestBootstrapGraceSuppression:
              patch("sre_agent.main.parse_alert", return_value=incident), \
              patch("sre_agent.main.is_duplicate", return_value=False), \
              patch("sre_agent.main.mark_seen"), \
-             patch("sre_agent.main.is_live_migration_in_window", return_value=False), \
-             patch("sre_agent.main.instance_age_seconds_cached", return_value=900), \
+             patch("sre_agent.main.vm_facts", facts_for(incident, vm_age=900)), \
              patch("sre_agent.main.notify_telegram_brief"), \
              patch("sre_agent.main.persist_diagnosis_skipped") as mock_skip:
             mock_settings.enabled = True
-            mock_settings.bootstrap_grace_seconds = 1800
             from sre_agent.main import sre_agent
 
             sre_agent(_make_cloud_event())
@@ -235,13 +247,11 @@ class TestBootstrapGraceSuppression:
              patch("sre_agent.main.parse_alert", return_value=incident), \
              patch("sre_agent.main.is_duplicate", return_value=False), \
              patch("sre_agent.main.mark_seen"), \
-             patch("sre_agent.main.is_live_migration_in_window", return_value=False), \
-             patch("sre_agent.main.instance_age_seconds_cached", return_value=300), \
+             patch("sre_agent.main.vm_facts", facts_for(incident, vm_age=300)), \
              patch("sre_agent.main.notify_telegram_brief"), \
              patch("sre_agent.main.persist_diagnosis_skipped"), \
              patch("sre_agent.main.gather_context") as mock_gather:
             mock_settings.enabled = True
-            mock_settings.bootstrap_grace_seconds = 1800
             from sre_agent.main import sre_agent
 
             sre_agent(_make_cloud_event())
@@ -249,14 +259,14 @@ class TestBootstrapGraceSuppression:
             mock_gather.assert_not_called()
 
     def test_boundary_value_exactly_at_grace_threshold(self):
-        """When vm_age == bootstrap_grace_seconds (1800), NOT suppressed (must be strictly less)."""
+        """When vm_age == bootstrap_grace_seconds (2400), NOT suppressed (must be strictly less)."""
         incident = _make_incident(kind="n8n_error")
         with patch("sre_agent.main.settings") as mock_settings, \
              patch("sre_agent.main.parse_alert", return_value=incident), \
              patch("sre_agent.main.is_duplicate", return_value=False), \
              patch("sre_agent.main.mark_seen"), \
-             patch("sre_agent.main.is_live_migration_in_window", return_value=False), \
-             patch("sre_agent.main.instance_age_seconds_cached", return_value=1800), \
+             frozen_now(), \
+             patch("sre_agent.main.vm_facts", facts_for(incident, vm_age=2400, now=NOW)), \
              patch("sre_agent.main.find_or_create_incident_window", return_value=(None, False)), \
              patch("sre_agent.main.gather_context", return_value=([], {})), \
              patch("sre_agent.main.redact_signals", return_value=[]), \
@@ -269,30 +279,28 @@ class TestBootstrapGraceSuppression:
             mock_settings.enabled = True
             mock_settings.llm_budget_usd_per_day = 2.0
             mock_settings.llm_max_diagnoses_per_day = 1
-            mock_settings.bootstrap_grace_seconds = 1800
             mock_settings.processing_timeout_seconds = 240
             from sre_agent.main import sre_agent
 
             result = sre_agent(_make_cloud_event())
 
-            # vm_age == 1800 is NOT < 1800, so should proceed to LLM
+            # vm_age is exactly 2400 (clock frozen): NOT < 2400, so proceed to LLM
             assert result == "ok"
             mock_llm.assert_called_once()
 
     def test_boundary_value_just_below_grace_threshold(self):
-        """When vm_age == 1799 (just below 1800), IS suppressed."""
+        """When vm_age == 2399 (just below 2400), IS suppressed."""
         incident = _make_incident(kind="external_unreachable")
         with patch("sre_agent.main.settings") as mock_settings, \
              patch("sre_agent.main.parse_alert", return_value=incident), \
              patch("sre_agent.main.is_duplicate", return_value=False), \
              patch("sre_agent.main.mark_seen"), \
-             patch("sre_agent.main.is_live_migration_in_window", return_value=False), \
-             patch("sre_agent.main.instance_age_seconds_cached", return_value=1799), \
+             frozen_now(), \
+             patch("sre_agent.main.vm_facts", facts_for(incident, vm_age=2399, now=NOW)), \
              patch("sre_agent.main.notify_telegram_brief") as mock_brief, \
              patch("sre_agent.main.persist_diagnosis_skipped"), \
              patch("sre_agent.main.analyze_with_llm") as mock_llm:
             mock_settings.enabled = True
-            mock_settings.bootstrap_grace_seconds = 1800
             from sre_agent.main import sre_agent
 
             result = sre_agent(_make_cloud_event())
@@ -316,8 +324,7 @@ class TestBootstrapGraceIneligibleKinds:
              patch("sre_agent.main.parse_alert", return_value=incident), \
              patch("sre_agent.main.is_duplicate", return_value=False), \
              patch("sre_agent.main.mark_seen"), \
-             patch("sre_agent.main.is_live_migration_in_window", return_value=False), \
-             patch("sre_agent.main.instance_age_seconds_cached", return_value=100), \
+             patch("sre_agent.main.vm_facts", facts_for(incident, vm_age=100)), \
              patch("sre_agent.main.find_or_create_incident_window", return_value=(None, False)), \
              patch("sre_agent.main.gather_context", return_value=([], {})), \
              patch("sre_agent.main.redact_signals", return_value=[]), \
@@ -330,7 +337,6 @@ class TestBootstrapGraceIneligibleKinds:
             mock_settings.enabled = True
             mock_settings.llm_budget_usd_per_day = 2.0
             mock_settings.llm_max_diagnoses_per_day = 1
-            mock_settings.bootstrap_grace_seconds = 1800
             mock_settings.processing_timeout_seconds = 240
             from sre_agent.main import sre_agent
 
@@ -341,21 +347,20 @@ class TestBootstrapGraceIneligibleKinds:
             mock_llm.assert_called_once()
 
 
-# --- instance_age_seconds_cached returns None ---
+# --- VM start time unknown ---
 
 
 class TestBootstrapGraceWhenAgeUnknown:
-    """When instance_age_seconds_cached returns None, bootstrap grace does NOT suppress."""
+    """When the VM start time is unknown, bootstrap grace does NOT suppress."""
 
     def test_not_suppressed_when_age_is_none(self):
-        """If Compute API fails (returns None), bootstrap grace is skipped."""
+        """If the VM start time is unknown, bootstrap grace is skipped."""
         incident = _make_incident(kind="external_unreachable")
         with patch("sre_agent.main.settings") as mock_settings, \
              patch("sre_agent.main.parse_alert", return_value=incident), \
              patch("sre_agent.main.is_duplicate", return_value=False), \
              patch("sre_agent.main.mark_seen"), \
-             patch("sre_agent.main.is_live_migration_in_window", return_value=False), \
-             patch("sre_agent.main.instance_age_seconds_cached", return_value=None), \
+             patch("sre_agent.main.vm_facts", facts_for(incident)), \
              patch("sre_agent.main.find_or_create_incident_window", return_value=(None, False)), \
              patch("sre_agent.main.gather_context", return_value=([], {})), \
              patch("sre_agent.main.redact_signals", return_value=[]), \
@@ -368,7 +373,6 @@ class TestBootstrapGraceWhenAgeUnknown:
             mock_settings.enabled = True
             mock_settings.llm_budget_usd_per_day = 2.0
             mock_settings.llm_max_diagnoses_per_day = 1
-            mock_settings.bootstrap_grace_seconds = 1800
             mock_settings.processing_timeout_seconds = 240
             from sre_agent.main import sre_agent
 

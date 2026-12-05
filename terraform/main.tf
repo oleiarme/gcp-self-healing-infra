@@ -104,6 +104,10 @@ locals {
   cf_ar_image              = "${local.ar_prefix}/cloudflared:${var.cloudflared_image_tag}-${local.cf_digest_short}"
   postgres_ar_image        = "${local.ar_prefix}/postgres:${var.postgres_image_tag}-${local.postgres_digest_short}"
   healthz_sidecar_ar_image = "${local.ar_prefix}/healthz-sidecar:${var.healthz_sidecar_tag}"
+
+  # VM boot time: MIG auto-healing initial_delay_sec and the sre_agent
+  # BOOTSTRAP_GRACE_SECONDS (alerts from a booting VM are suppressed).
+  vm_boot_grace_seconds = 2400
 }
 
 # COS image pinned by name (var.cos_image). Resolving `family = "cos-stable"`
@@ -546,7 +550,7 @@ resource "google_compute_region_instance_group_manager" "mig" {
 
   auto_healing_policies {
     health_check      = google_compute_health_check.hc.id
-    initial_delay_sec = 2400
+    initial_delay_sec = local.vm_boot_grace_seconds
   }
 
   update_policy {

@@ -81,7 +81,7 @@ Production-grade self-healing infrastructure on **GCP Free Tier** that automatic
 ## How Self-Healing Works
 
 1. **GCP Health Check** polls `http://VM:8080/healthz` every **10s** (timeout 10s). 2 successes → healthy; 7 consecutive failures → unhealthy.
-2. **Bootstrap grace window**: `initial_delay_sec = 1200s` (20 min) prevents MIG from replacing a VM that is still booting. The health server returns 200 during this window regardless of container state.
+2. **Bootstrap grace window**: `initial_delay_sec = 2400s` (40 min, `local.vm_boot_grace_seconds` in `terraform/main.tf`) prevents MIG from replacing a VM that is still booting. The same value is the SRE agent's `BOOTSTRAP_GRACE_SECONDS`. The health server returns 200 during its own first `BOOTSTRAP_WINDOW_SECONDS` (1800s) regardless of container state.
 3. **MIG auto-healing**: Once unhealthy status is confirmed, MIG recreates the VM. `replacement_method = RECREATE` ensures the stateful data disk is detached before the new VM claims it.
 4. **Startup sequence** (`startup_cos.sh`, Container-Optimized OS):
    - Fetch secrets from Secret Manager
@@ -288,7 +288,7 @@ Digests are refreshed weekly by `.github/workflows/digest-refresh.yml` (Mondays 
 | Metric | Target | How measured |
 |---|---|---|
 | **Availability** | 99.5% over 28d rolling | External uptime check on `https://<n8n_public_host>/healthz`, 6 probe locations, 60s period |
-| **Recovery time (VM recreate)** | ≤ 20 min | `initial_delay_sec` (1200s) + HC detection + `startup_cos.sh` |
+| **Recovery time (VM recreate)** | ≤ 40 min | `initial_delay_sec` (2400s) + HC detection + `startup_cos.sh` |
 | **Recovery time (in-place)** | ≤ 5 seconds | `docker stop n8n && docker run ... n8n` |
 
 **Error budget:** 3.6h downtime/month (0.5%).

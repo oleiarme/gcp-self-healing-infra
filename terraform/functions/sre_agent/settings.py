@@ -29,6 +29,10 @@ class Settings(BaseSettings):
     gcp_project_id: str
     default_zone: str = "us-central1-a"
     n8n_public_host: str = ""
+    # Regional MIG that runs the n8n VM: VM identity for alerts without a
+    # VM in the payload (uptime check).
+    mig_name: str = "n8n-mig"
+    mig_region: str = "us-central1"
 
     @property
     def project_id(self) -> str:
@@ -56,6 +60,8 @@ class Settings(BaseSettings):
     # ─── Telegram ─────────────────────────────────────────────────────
     tg_bot_token: str = ""
     tg_chat_id: str = ""
+    # Forum topic (message_thread_id); empty = main chat.
+    tg_thread_id: str = ""
     # Brief "Подавлено: …" messages for live-migration / bootstrap-grace
     # suppressions. Off by default: every scheduled morning start produced one.
     notify_suppressed: bool = False

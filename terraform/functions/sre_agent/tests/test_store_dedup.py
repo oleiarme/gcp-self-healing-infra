@@ -17,6 +17,7 @@ from hypothesis import given, settings as hyp_settings
 from hypothesis import strategies as st
 
 from sre_agent.models import Diagnosis, Incident
+from tests.fake_vm_facts import facts_for
 
 
 # --- Strategies ---
@@ -158,8 +159,7 @@ class TestDeduplicationPreventsLLMCall:
              patch("sre_agent.main.parse_alert", return_value=incident), \
              patch("sre_agent.main.is_duplicate", return_value=False), \
              patch("sre_agent.main.mark_seen"), \
-             patch("sre_agent.main.is_live_migration_in_window", return_value=False), \
-             patch("sre_agent.main.instance_age_seconds_cached", return_value=5000), \
+             patch("sre_agent.main.vm_facts", facts_for(incident, vm_age=5000)), \
              patch("sre_agent.main.find_or_create_incident_window", return_value=("w-1", False)), \
              patch("sre_agent.main.gather_context", return_value=([], {})), \
              patch("sre_agent.main.redact_signals", return_value=[]), \
@@ -172,7 +172,6 @@ class TestDeduplicationPreventsLLMCall:
             mock_settings.enabled = True
             mock_settings.llm_budget_usd_per_day = 2.0
             mock_settings.llm_max_diagnoses_per_day = 1
-            mock_settings.bootstrap_grace_seconds = 1800
             mock_settings.processing_timeout_seconds = 240
 
             from sre_agent.main import sre_agent

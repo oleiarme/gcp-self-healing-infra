@@ -24,6 +24,7 @@ from unittest.mock import MagicMock, patch, PropertyMock
 import pytest
 
 from sre_agent.models import Diagnosis, Incident, Signal
+from tests.fake_vm_facts import facts_for
 
 
 # --- Helpers ---
@@ -211,14 +212,18 @@ class TestDedup:
             mock_mark.assert_not_called()
 
     def test_marks_seen_when_not_duplicate(self):
-        """When not duplicate, mark_seen is called."""
+        """When not duplicate, mark_seen is called with DEDUP_TTL_SECONDS.
+
+        A non-default TTL proves the setting reaches the store: with the
+        store default (3600) silently used, an operator raising the TTL
+        would see no effect.
+        """
         incident = _make_incident()
         with patch("sre_agent.main.settings") as mock_settings, \
              patch("sre_agent.main.parse_alert", return_value=incident), \
              patch("sre_agent.main.is_duplicate", return_value=False), \
              patch("sre_agent.main.mark_seen") as mock_mark, \
-             patch("sre_agent.main.is_live_migration_in_window", return_value=False), \
-             patch("sre_agent.main.instance_age_seconds_cached", return_value=5000), \
+             patch("sre_agent.main.vm_facts", facts_for(incident, vm_age=5000)), \
              patch("sre_agent.main.find_or_create_incident_window", return_value=(None, False)), \
              patch("sre_agent.main.gather_context", return_value=([], {})), \
              patch("sre_agent.main.redact_signals", return_value=[]), \
@@ -231,12 +236,12 @@ class TestDedup:
             mock_settings.enabled = True
             mock_settings.llm_budget_usd_per_day = 2.0
             mock_settings.llm_max_diagnoses_per_day = 1
-            mock_settings.bootstrap_grace_seconds = 1800
             mock_settings.processing_timeout_seconds = 240
+            mock_settings.dedup_ttl_seconds = 7200
             from sre_agent.main import sre_agent
 
             sre_agent(_make_cloud_event())
-            mock_mark.assert_called_once_with(incident.id)
+            mock_mark.assert_called_once_with(incident.id, ttl_seconds=7200)
 
 
 class TestSuppression:
@@ -249,11 +254,10 @@ class TestSuppression:
              patch("sre_agent.main.parse_alert", return_value=incident), \
              patch("sre_agent.main.is_duplicate", return_value=False), \
              patch("sre_agent.main.mark_seen"), \
-             patch("sre_agent.main.is_live_migration_in_window", return_value=True), \
+             patch("sre_agent.main.vm_facts", facts_for(incident, live_migration=True)), \
              patch("sre_agent.main.notify_telegram_brief") as mock_brief, \
              patch("sre_agent.main.persist_diagnosis_skipped") as mock_skip:
             mock_settings.enabled = True
-            mock_settings.bootstrap_grace_seconds = 1800
             from sre_agent.main import sre_agent
 
             result = sre_agent(_make_cloud_event())
@@ -268,12 +272,10 @@ class TestSuppression:
              patch("sre_agent.main.parse_alert", return_value=incident), \
              patch("sre_agent.main.is_duplicate", return_value=False), \
              patch("sre_agent.main.mark_seen"), \
-             patch("sre_agent.main.is_live_migration_in_window", return_value=False), \
-             patch("sre_agent.main.instance_age_seconds_cached", return_value=600), \
+             patch("sre_agent.main.vm_facts", facts_for(incident, vm_age=600)), \
              patch("sre_agent.main.notify_telegram_brief") as mock_brief, \
              patch("sre_agent.main.persist_diagnosis_skipped") as mock_skip:
             mock_settings.enabled = True
-            mock_settings.bootstrap_grace_seconds = 1800
             from sre_agent.main import sre_agent
 
             result = sre_agent(_make_cloud_event())
@@ -288,8 +290,7 @@ class TestSuppression:
              patch("sre_agent.main.parse_alert", return_value=incident), \
              patch("sre_agent.main.is_duplicate", return_value=False), \
              patch("sre_agent.main.mark_seen"), \
-             patch("sre_agent.main.is_live_migration_in_window", return_value=False), \
-             patch("sre_agent.main.instance_age_seconds_cached", return_value=600), \
+             patch("sre_agent.main.vm_facts", facts_for(incident, vm_age=600)), \
              patch("sre_agent.main.find_or_create_incident_window", return_value=("corr-001", False)), \
              patch("sre_agent.main.gather_context", return_value=([], {})), \
              patch("sre_agent.main.redact_signals", return_value=[]), \
@@ -302,7 +303,6 @@ class TestSuppression:
             mock_settings.enabled = True
             mock_settings.llm_budget_usd_per_day = 2.0
             mock_settings.llm_max_diagnoses_per_day = 1
-            mock_settings.bootstrap_grace_seconds = 1800
             mock_settings.processing_timeout_seconds = 240
             from sre_agent.main import sre_agent
 
@@ -317,8 +317,7 @@ class TestSuppression:
              patch("sre_agent.main.parse_alert", return_value=incident), \
              patch("sre_agent.main.is_duplicate", return_value=False), \
              patch("sre_agent.main.mark_seen"), \
-             patch("sre_agent.main.is_live_migration_in_window", return_value=False), \
-             patch("sre_agent.main.instance_age_seconds_cached", return_value=5000), \
+             patch("sre_agent.main.vm_facts", facts_for(incident, vm_age=5000)), \
              patch("sre_agent.main.find_or_create_incident_window", return_value=(None, False)), \
              patch("sre_agent.main.gather_context", return_value=([], {})), \
              patch("sre_agent.main.redact_signals", return_value=[]), \
@@ -331,7 +330,6 @@ class TestSuppression:
             mock_settings.enabled = True
             mock_settings.llm_budget_usd_per_day = 2.0
             mock_settings.llm_max_diagnoses_per_day = 1
-            mock_settings.bootstrap_grace_seconds = 1800
             mock_settings.processing_timeout_seconds = 240
             from sre_agent.main import sre_agent
 
@@ -349,11 +347,9 @@ class TestCorrelation:
              patch("sre_agent.main.parse_alert", return_value=incident), \
              patch("sre_agent.main.is_duplicate", return_value=False), \
              patch("sre_agent.main.mark_seen"), \
-             patch("sre_agent.main.is_live_migration_in_window", return_value=False), \
-             patch("sre_agent.main.instance_age_seconds_cached", return_value=5000), \
+             patch("sre_agent.main.vm_facts", facts_for(incident, vm_age=5000)), \
              patch("sre_agent.main.find_or_create_incident_window", return_value=("window-123", True)):
             mock_settings.enabled = True
-            mock_settings.bootstrap_grace_seconds = 1800
             from sre_agent.main import sre_agent
 
             result = sre_agent(_make_cloud_event())
@@ -371,8 +367,7 @@ class TestBudgetExhausted:
              patch("sre_agent.main.parse_alert", return_value=incident), \
              patch("sre_agent.main.is_duplicate", return_value=False), \
              patch("sre_agent.main.mark_seen"), \
-             patch("sre_agent.main.is_live_migration_in_window", return_value=False), \
-             patch("sre_agent.main.instance_age_seconds_cached", return_value=5000), \
+             patch("sre_agent.main.vm_facts", facts_for(incident, vm_age=5000)), \
              patch("sre_agent.main.find_or_create_incident_window", return_value=("corr-001", False)), \
              patch("sre_agent.main.gather_context", return_value=([], {})), \
              patch("sre_agent.main.redact_signals", return_value=[]), \
@@ -385,7 +380,6 @@ class TestBudgetExhausted:
             mock_settings.enabled = True
             mock_settings.llm_budget_usd_per_day = 2.0
             mock_settings.llm_max_diagnoses_per_day = 1
-            mock_settings.bootstrap_grace_seconds = 1800
             mock_settings.processing_timeout_seconds = 240
             from sre_agent.main import sre_agent
 
@@ -409,8 +403,7 @@ class TestLLMFailure:
              patch("sre_agent.main.parse_alert", return_value=incident), \
              patch("sre_agent.main.is_duplicate", return_value=False), \
              patch("sre_agent.main.mark_seen"), \
-             patch("sre_agent.main.is_live_migration_in_window", return_value=False), \
-             patch("sre_agent.main.instance_age_seconds_cached", return_value=5000), \
+             patch("sre_agent.main.vm_facts", facts_for(incident, vm_age=5000)), \
              patch("sre_agent.main.find_or_create_incident_window", return_value=("corr-001", False)), \
              patch("sre_agent.main.gather_context", return_value=([], {})), \
              patch("sre_agent.main.redact_signals", return_value=[]), \
@@ -424,7 +417,6 @@ class TestLLMFailure:
             mock_settings.enabled = True
             mock_settings.llm_budget_usd_per_day = 2.0
             mock_settings.llm_max_diagnoses_per_day = 1
-            mock_settings.bootstrap_grace_seconds = 1800
             mock_settings.processing_timeout_seconds = 240
             from sre_agent.main import sre_agent
 
@@ -449,8 +441,7 @@ class TestHappyPath:
              patch("sre_agent.main.parse_alert", return_value=incident), \
              patch("sre_agent.main.is_duplicate", return_value=False), \
              patch("sre_agent.main.mark_seen"), \
-             patch("sre_agent.main.is_live_migration_in_window", return_value=False), \
-             patch("sre_agent.main.instance_age_seconds_cached", return_value=5000), \
+             patch("sre_agent.main.vm_facts", facts_for(incident, vm_age=5000)), \
              patch("sre_agent.main.find_or_create_incident_window", return_value=("corr-001", False)), \
              patch("sre_agent.main.gather_context", return_value=(signals, {})), \
              patch("sre_agent.main.redact_signals", return_value=signals), \
@@ -463,7 +454,6 @@ class TestHappyPath:
             mock_settings.enabled = True
             mock_settings.llm_budget_usd_per_day = 2.0
             mock_settings.llm_max_diagnoses_per_day = 1
-            mock_settings.bootstrap_grace_seconds = 1800
             mock_settings.processing_timeout_seconds = 240
             from sre_agent.main import sre_agent
 
@@ -480,8 +470,7 @@ class TestHappyPath:
              patch("sre_agent.main.parse_alert", return_value=incident), \
              patch("sre_agent.main.is_duplicate", return_value=False), \
              patch("sre_agent.main.mark_seen"), \
-             patch("sre_agent.main.is_live_migration_in_window", return_value=False), \
-             patch("sre_agent.main.instance_age_seconds_cached", return_value=5000), \
+             patch("sre_agent.main.vm_facts", facts_for(incident, vm_age=5000)), \
              patch("sre_agent.main.find_or_create_incident_window", return_value=("window-xyz", False)), \
              patch("sre_agent.main.gather_context", return_value=([], {})), \
              patch("sre_agent.main.redact_signals", return_value=[]), \
@@ -494,7 +483,6 @@ class TestHappyPath:
             mock_settings.enabled = True
             mock_settings.llm_budget_usd_per_day = 2.0
             mock_settings.llm_max_diagnoses_per_day = 1
-            mock_settings.bootstrap_grace_seconds = 1800
             mock_settings.processing_timeout_seconds = 240
             from sre_agent.main import sre_agent
 
@@ -521,8 +509,7 @@ class TestProcessingTimeout:
              patch("sre_agent.main.parse_alert", return_value=incident), \
              patch("sre_agent.main.is_duplicate", return_value=False), \
              patch("sre_agent.main.mark_seen"), \
-             patch("sre_agent.main.is_live_migration_in_window", return_value=False), \
-             patch("sre_agent.main.instance_age_seconds_cached", return_value=5000), \
+             patch("sre_agent.main.vm_facts", facts_for(incident, vm_age=5000)), \
              patch("sre_agent.main.find_or_create_incident_window", return_value=("corr-001", False)), \
              patch("sre_agent.main.gather_context", side_effect=slow_gather), \
              patch("sre_agent.main.rule_based_diagnose", return_value=diagnosis), \
@@ -531,7 +518,6 @@ class TestProcessingTimeout:
             mock_settings.enabled = True
             mock_settings.llm_budget_usd_per_day = 2.0
             mock_settings.llm_max_diagnoses_per_day = 1
-            mock_settings.bootstrap_grace_seconds = 1800
             mock_settings.processing_timeout_seconds = 0.1  # Very short timeout
 
             from sre_agent.main import sre_agent
@@ -628,8 +614,7 @@ class TestMarkSeenCalledCorrectly:
              patch("sre_agent.main.parse_alert", return_value=incident), \
              patch("sre_agent.main.is_duplicate", return_value=False), \
              patch("sre_agent.main.mark_seen") as mock_mark, \
-             patch("sre_agent.main.is_live_migration_in_window", return_value=False), \
-             patch("sre_agent.main.instance_age_seconds_cached", return_value=5000), \
+             patch("sre_agent.main.vm_facts", facts_for(incident, vm_age=5000)), \
              patch("sre_agent.main.find_or_create_incident_window", return_value=("w-1", False)), \
              patch("sre_agent.main.gather_context", return_value=([], {})), \
              patch("sre_agent.main.redact_signals", return_value=[]), \
@@ -642,12 +627,13 @@ class TestMarkSeenCalledCorrectly:
             mock_settings.enabled = True
             mock_settings.llm_budget_usd_per_day = 2.0
             mock_settings.llm_max_diagnoses_per_day = 1
-            mock_settings.bootstrap_grace_seconds = 1800
             mock_settings.processing_timeout_seconds = 240
             from sre_agent.main import sre_agent
 
             sre_agent(_make_cloud_event())
-            mock_mark.assert_called_once_with("inc-mark-test")
+            mock_mark.assert_called_once_with(
+                "inc-mark-test", ttl_seconds=mock_settings.dedup_ttl_seconds
+            )
 
 
 class TestLLMNotCalledWhenSuppressed:
@@ -660,12 +646,11 @@ class TestLLMNotCalledWhenSuppressed:
              patch("sre_agent.main.parse_alert", return_value=incident), \
              patch("sre_agent.main.is_duplicate", return_value=False), \
              patch("sre_agent.main.mark_seen"), \
-             patch("sre_agent.main.is_live_migration_in_window", return_value=True), \
+             patch("sre_agent.main.vm_facts", facts_for(incident, live_migration=True)), \
              patch("sre_agent.main.notify_telegram_brief"), \
              patch("sre_agent.main.persist_diagnosis_skipped"), \
              patch("sre_agent.main.analyze_with_llm") as mock_llm:
             mock_settings.enabled = True
-            mock_settings.bootstrap_grace_seconds = 1800
             from sre_agent.main import sre_agent
 
             result = sre_agent(_make_cloud_event())
@@ -679,13 +664,11 @@ class TestLLMNotCalledWhenSuppressed:
              patch("sre_agent.main.parse_alert", return_value=incident), \
              patch("sre_agent.main.is_duplicate", return_value=False), \
              patch("sre_agent.main.mark_seen"), \
-             patch("sre_agent.main.is_live_migration_in_window", return_value=False), \
-             patch("sre_agent.main.instance_age_seconds_cached", return_value=300), \
+             patch("sre_agent.main.vm_facts", facts_for(incident, vm_age=300)), \
              patch("sre_agent.main.notify_telegram_brief"), \
              patch("sre_agent.main.persist_diagnosis_skipped"), \
              patch("sre_agent.main.analyze_with_llm") as mock_llm:
             mock_settings.enabled = True
-            mock_settings.bootstrap_grace_seconds = 1800
             from sre_agent.main import sre_agent
 
             result = sre_agent(_make_cloud_event())
@@ -702,12 +685,10 @@ class TestSuppressedNotifyToggle:
              patch("sre_agent.main.parse_alert", return_value=incident), \
              patch("sre_agent.main.is_duplicate", return_value=False), \
              patch("sre_agent.main.mark_seen"), \
-             patch("sre_agent.main.is_live_migration_in_window", return_value=False), \
-             patch("sre_agent.main.instance_age_seconds_cached", return_value=60), \
+             patch("sre_agent.main.vm_facts", facts_for(incident, vm_age=60)), \
              patch("sre_agent.main.persist_diagnosis_skipped") as mock_skip, \
              patch("sre_agent.main.notify_telegram_brief") as mock_brief:
             mock_settings.enabled = True
-            mock_settings.bootstrap_grace_seconds = 1800
             mock_settings.notify_suppressed = notify_suppressed
             from sre_agent.main import sre_agent
 
@@ -736,7 +717,7 @@ class TestEscalationWiring:
              patch("sre_agent.main.parse_alert", return_value=incident), \
              patch("sre_agent.main.is_duplicate", return_value=False), \
              patch("sre_agent.main.mark_seen"), \
-             patch("sre_agent.main.is_live_migration_in_window", return_value=False), \
+             patch("sre_agent.main.vm_facts", facts_for(incident)), \
              patch("sre_agent.main.find_or_create_incident_window", side_effect=fake_window), \
              patch("sre_agent.main.notify_telegram_correlation_update") as mock_update:
             mock_settings.enabled = True

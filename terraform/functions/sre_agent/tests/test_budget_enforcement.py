@@ -16,6 +16,7 @@ from hypothesis import given, settings as hyp_settings
 from hypothesis import strategies as st
 
 from sre_agent.models import Diagnosis, Incident, Signal
+from tests.fake_vm_facts import facts_for
 
 
 # --- Helpers ---
@@ -99,8 +100,7 @@ class TestBudgetEnforcement:
              patch("sre_agent.main.parse_alert", return_value=incident), \
              patch("sre_agent.main.is_duplicate", return_value=False), \
              patch("sre_agent.main.mark_seen"), \
-             patch("sre_agent.main.is_live_migration_in_window", return_value=False), \
-             patch("sre_agent.main.instance_age_seconds_cached", return_value=5000), \
+             patch("sre_agent.main.vm_facts", facts_for(incident, vm_age=5000)), \
              patch("sre_agent.main.find_or_create_incident_window", return_value=("corr-001", False)), \
              patch("sre_agent.main.gather_context", return_value=([], {})), \
              patch("sre_agent.main.redact_signals", return_value=[]), \
@@ -114,7 +114,6 @@ class TestBudgetEnforcement:
             mock_settings.enabled = True
             mock_settings.llm_budget_usd_per_day = budget
             mock_settings.llm_max_diagnoses_per_day = 1
-            mock_settings.bootstrap_grace_seconds = 1800
             mock_settings.processing_timeout_seconds = 240
 
             from sre_agent.main import sre_agent
@@ -169,8 +168,7 @@ class TestBudgetEnforcement:
              patch("sre_agent.main.parse_alert", return_value=incident), \
              patch("sre_agent.main.is_duplicate", return_value=False), \
              patch("sre_agent.main.mark_seen"), \
-             patch("sre_agent.main.is_live_migration_in_window", return_value=False), \
-             patch("sre_agent.main.instance_age_seconds_cached", return_value=5000), \
+             patch("sre_agent.main.vm_facts", facts_for(incident, vm_age=5000)), \
              patch("sre_agent.main.find_or_create_incident_window", return_value=("corr-001", False)), \
              patch("sre_agent.main.gather_context", return_value=([], {})), \
              patch("sre_agent.main.redact_signals", return_value=[]), \
@@ -184,7 +182,6 @@ class TestBudgetEnforcement:
             mock_settings.enabled = True
             mock_settings.llm_budget_usd_per_day = budget
             mock_settings.llm_max_diagnoses_per_day = 1
-            mock_settings.bootstrap_grace_seconds = 1800
             mock_settings.processing_timeout_seconds = 240
 
             from sre_agent.main import sre_agent
@@ -225,8 +222,7 @@ class TestBudgetEnforcement:
              patch("sre_agent.main.parse_alert", return_value=incident), \
              patch("sre_agent.main.is_duplicate", return_value=False), \
              patch("sre_agent.main.mark_seen"), \
-             patch("sre_agent.main.is_live_migration_in_window", return_value=False), \
-             patch("sre_agent.main.instance_age_seconds_cached", return_value=5000), \
+             patch("sre_agent.main.vm_facts", facts_for(incident, vm_age=5000)), \
              patch("sre_agent.main.find_or_create_incident_window", return_value=("corr-001", False)), \
              patch("sre_agent.main.gather_context", return_value=([], {})), \
              patch("sre_agent.main.redact_signals", return_value=[]), \
@@ -240,7 +236,6 @@ class TestBudgetEnforcement:
             mock_settings.enabled = True
             mock_settings.llm_budget_usd_per_day = budget
             mock_settings.llm_max_diagnoses_per_day = 1
-            mock_settings.bootstrap_grace_seconds = 1800
             mock_settings.processing_timeout_seconds = 240
 
             from sre_agent.main import sre_agent
@@ -274,8 +269,7 @@ def test_daily_llm_limit(used_today, llm_expected):
          patch("sre_agent.main.parse_alert", return_value=incident), \
          patch("sre_agent.main.is_duplicate", return_value=False), \
          patch("sre_agent.main.mark_seen"), \
-         patch("sre_agent.main.is_live_migration_in_window", return_value=False), \
-         patch("sre_agent.main.instance_age_seconds_cached", return_value=5000), \
+         patch("sre_agent.main.vm_facts", facts_for(incident, vm_age=5000)), \
          patch("sre_agent.main.find_or_create_incident_window", return_value=("corr-001", False)), \
          patch("sre_agent.main.gather_context", return_value=([], {})), \
          patch("sre_agent.main.redact_signals", return_value=[]), \
@@ -289,7 +283,6 @@ def test_daily_llm_limit(used_today, llm_expected):
         mock_settings.enabled = True
         mock_settings.llm_budget_usd_per_day = 0.10
         mock_settings.llm_max_diagnoses_per_day = 1
-        mock_settings.bootstrap_grace_seconds = 1800
         mock_settings.processing_timeout_seconds = 240
 
         from sre_agent.main import sre_agent

@@ -100,12 +100,12 @@ def test_cpu_metrics_queried_with_instance_id():
 
 
 def test_live_migration_filter_uses_numeric_instance_id():
-    from sre_agent.context import is_live_migration_in_window
+    from sre_agent.suppression import GcpVmFacts, decide
 
     client = MagicMock()
     client.list_entries.return_value = iter([])
-    with patch("sre_agent.context._get_logging_client", return_value=client):
-        is_live_migration_in_window(parse_alert(real_alert()))
+    with patch("sre_agent.suppression._get_logging_client", return_value=client):
+        decide(parse_alert(real_alert()), GcpVmFacts())
 
     filter_str = client.list_entries.call_args.kwargs["filter_"]
     assert f'resource.labels.instance_id="{INSTANCE_ID}"' in filter_str
