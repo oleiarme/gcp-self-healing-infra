@@ -12,7 +12,12 @@ on:
     # FALLBACK: the primary stop is the Cloud Scheduler + Workflows job at
     # 20:00 Lisbon (terraform/scheduler.tf); this run finds no RUNNING VM then.
     - cron: '5 * * * *'   # :05, not :00 (GitHub's busiest minute)
-  workflow_dispatch: {}
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Only check: create no snooze, stop nothing"
+        type: boolean
+        default: false
 
 concurrency:
   group: vm-schedule
@@ -46,7 +51,8 @@ jobs:
   stop:
     needs: gate
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    # The workflow waits up to 2 h for an idle MIG / a VM >= 40 min old.
+    timeout-minutes: 130
     if: >-
       needs.gate.outputs.run == 'true' && (
       github.event_name == 'workflow_dispatch' ||
@@ -60,6 +66,7 @@ jobs:
       GCP_PROJECT: ${{ vars.TF_VAR_project_id }}
       GCP_REGION: us-central1
       MIG_NAME: n8n-mig
+      WORKFLOW: n8n-vm-nightly-stop
 
     steps:
       - name: Checkout actions
@@ -77,146 +84,62 @@ jobs:
       - name: Set up Cloud SDK
         uses: google-github-actions/setup-gcloud@v3
 
-      - name: Stop MIG instances
+      - name: Run the nightly stop workflow
         id: stop
         env:
           EVENT: ${{ github.event_name }}
+          DRY_RUN: ${{ inputs.dry_run || false }}
         run: |
           set -eo pipefail
-          # Re-check the window: a scheduled job can wait minutes for a
-          # runner after the gate passed (e.g. gate at 07:59, job at 08:31).
-          HOUR=$(TZ=Europe/Lisbon date +%-H)
-          if [ "$EVENT" = "schedule" ] && [ "$HOUR" -ge 8 ] && [ "$HOUR" -lt 20 ]; then
-            echo "::notice::Lisbon time $(TZ=Europe/Lisbon date +%H:%M) is outside the stop window — skipping"
-            echo "changed=false" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          INSTANCES=$(gcloud compute instance-groups managed list-instances "$MIG_NAME" \
-            --region="$GCP_REGION" \
-            --project="$GCP_PROJECT" \
-            --format="value(instance.basename(),instanceStatus,currentAction)") || {
-            echo "::error::Failed to list MIG instances"
-            exit 1
-          }
-
-          # Never stop a VM in the middle of its first boot: stopping a COS VM
-          # mid first boot breaks its boot disk (2026-11-26). Scheduled runs
-          # skip while the MIG works on an instance, and skip a VM started
-          # less than 40 min ago (e.g. by a guarded deploy, see deploy.yml);
-          # the next hourly run stops it.
-          if [ "$EVENT" = "schedule" ]; then
-            if echo "$INSTANCES" | awk 'NF && $NF != "NONE" {f=1} END {exit !f}'; then
-              echo "::notice::MIG action in progress — skipping stop"
-              echo "changed=false" >> "$GITHUB_OUTPUT"
-              exit 0
-            fi
-            for NAME in $(echo "$INSTANCES" | awk '$2 == "RUNNING" {print $1}'); do
-              STARTED=$(gcloud compute instances list --project="$GCP_PROJECT" \
-                --filter="name=$NAME" --format="value(lastStartTimestamp)")
-              # Unknown start time = treat as just started (`date -d ""`
-              # would silently mean today 00:00).
-              AGE=0
-              if [ -n "$STARTED" ]; then
-                AGE=$(( $(date +%s) - $(date -d "$STARTED" +%s) ))
-              fi
-              if [ "$AGE" -lt 2400 ]; then
-                echo "::notice::$NAME started ${AGE}s ago (< 40 min) — skipping stop"
-                echo "changed=false" >> "$GITHUB_OUTPUT"
-                exit 0
-              fi
-            done
-          fi
-
-          RUNNING=$(echo "$INSTANCES" | awk '$2 == "RUNNING" {print $1}' | paste -sd, -)
-
+          # All stop rules (window, MIG idle, VM >= 40 min old, snoozes,
+          # stopInstances) live in the Cloud Workflow n8n-vm-nightly-stop
+          # (terraform/workflows/vm_nightly_stop.yaml). This job only calls it.
+          #
+          # Skip cheaply when there is nothing to do, so the hourly runs do
+          # not spend workflow steps: no RUNNING VM, or the 20:00 Cloud
+          # Scheduler execution is still running (waiting for the MIG / VM age).
+          RUNNING=$(gcloud compute instance-groups managed list-instances "$MIG_NAME" \
+            --region="$GCP_REGION" --project="$GCP_PROJECT" \
+            --filter="instanceStatus=RUNNING" --format="value(instance.basename())")
           if [ -z "$RUNNING" ]; then
-            echo "::notice::No RUNNING instances in $MIG_NAME — skipping stop"
-            # Hourly runs: nothing else to do (no Telegram).
+            echo "::notice::No RUNNING VM in $MIG_NAME — nothing to stop"
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          ACTIVE=$(gcloud workflows executions list "$WORKFLOW" \
+            --location="$GCP_REGION" --project="$GCP_PROJECT" \
+            --filter="state=ACTIVE" --format="value(name)" --limit=1)
+          if [ -n "$ACTIVE" ]; then
+            echo "::notice::Workflow execution already running ($ACTIVE) — not starting another"
             echo "changed=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
-          # Policies are found by user_labels.nightly_snooze (monitoring.tf),
-          # not by hardcoded IDs that go stale when a policy is recreated.
-          #   fast → "n8n planned nightly shutdown"              (ended at healthy+10m)
-          #   slo  → "n8n planned nightly shutdown (SLO windows)" (ended at healthy+6h)
-          TOKEN=$(gcloud auth print-access-token)
-          POLICIES_JSON=$(curl -sSf -G \
-            -H "Authorization: Bearer $TOKEN" \
-            --data-urlencode "pageSize=200" \
-            "https://monitoring.googleapis.com/v3/projects/${GCP_PROJECT}/alertPolicies") || {
-            echo "::warning::Could not list alert policies — VM will stop without a snooze"
-            POLICIES_JSON='{}'
-          }
+          # Manual run = force: the workflow then also runs outside the
+          # 20:00-07:59 window, but still waits for an idle MIG and a VM
+          # >= 40 min old.
+          FORCE=false
+          [ "$EVENT" != "schedule" ] && FORCE=true
+          ARGS=$(jq -cn --argjson f "$FORCE" --argjson d "$DRY_RUN" '{force: $f, dry_run: $d}')
+          echo "::notice::Running $WORKFLOW with $ARGS"
 
-          policies_for() {
-            jq -r --arg g "$1" \
-              '[.alertPolicies[]? | select(.userLabels.nightly_snooze == $g) | .name] | join(",")' \
-              <<<"$POLICIES_JSON"
-          }
-
-          START_TIME=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
-
-          # Next occurrence of HH:MM Europe/Lisbon, as UTC RFC3339. The stop
-          # runs 20:00-07:59 Lisbon (often after midnight, GitHub is late),
-          # so "next" is today when we are still before HH:MM, else tomorrow.
-          next_lisbon() {
-            local hhmm="$1" day
-            day=$(TZ=Europe/Lisbon date +%F)
-            if ! [ "$(TZ=Europe/Lisbon date +%H%M)" \< "${hhmm/:/}" ]; then
-              day=$(TZ=Europe/Lisbon date -d "$day 12:00 +1 day" +%F)
-            fi
-            date -u -d "TZ=\"Europe/Lisbon\" $day $hhmm" +"%Y-%m-%dT%H:%M:%SZ"
-          }
-
-          create_snooze() {
-            local name="$1" policies="$2" end_time="$3"
-            if [ -z "$policies" ]; then
-              echo "::warning::No policies labelled for '$name' (terraform apply pending?) — skipping"
-              return 0
-            fi
-            gcloud monitoring snoozes create \
-              --project="$GCP_PROJECT" \
-              --display-name="$name" \
-              --criteria-policies="$policies" \
-              --start-time="$START_TIME" \
-              --end-time="$end_time" \
-              --quiet || {
-              echo "::warning::Failed to create snooze '$name'"
-              return 0
-            }
-            echo "::notice::Snooze '$name': $START_TIME → $end_time ($policies)"
-          }
-
-          # Fixed end times: Cloud Scheduler (terraform/scheduler.tf) starts
-          # the VM at 08:30 Lisbon and n8n is healthy ~4 min later, so the
-          # symptom alerts come back at 09:05 and the burn-rate alerts after
-          # their 6 h window ages out (15:05). The GitHub Start VM workflow
-          # is a late fallback; when it does start the VM it still shortens
-          # both snoozes once n8n is healthy.
-          FAST_END=$(next_lisbon 09:05)
-          SLO_END=$(next_lisbon 15:05)
-          create_snooze "n8n planned nightly shutdown" "$(policies_for fast)" "$FAST_END"
-          create_snooze "n8n planned nightly shutdown (SLO windows)" "$(policies_for slo)" "$SLO_END"
-
-          # Re-check right before stopping: a deploy may have started a MIG
-          # update during the snooze calls above.
-          if [ "$EVENT" = "schedule" ] && gcloud compute instance-groups managed list-instances "$MIG_NAME" \
-              --region="$GCP_REGION" --project="$GCP_PROJECT" \
-              --format="value(instance.basename(),instanceStatus,currentAction)" |
-              awk 'NF && $NF != "NONE" {f=1} END {exit !f}'; then
-            echo "::notice::MIG action started meanwhile — skipping stop (next hourly run retries)"
-            echo "changed=false" >> "$GITHUB_OUTPUT"
-            exit 0
+          OUT=$(gcloud workflows run "$WORKFLOW" \
+            --location="$GCP_REGION" --project="$GCP_PROJECT" \
+            --data="$ARGS" --format=json)
+          STATE=$(echo "$OUT" | jq -r '.state')
+          RESULT=$(echo "$OUT" | jq -r '.result // .error.payload // ""')
+          echo "::notice::Workflow $STATE: $RESULT"
+          echo "### $WORKFLOW: $STATE" >> "$GITHUB_STEP_SUMMARY"
+          echo "\`$RESULT\`" >> "$GITHUB_STEP_SUMMARY"
+          if [ "$STATE" != "SUCCEEDED" ]; then
+            exit 1
           fi
-
-          echo "::notice::stop — stopping $RUNNING in $MIG_NAME (standby pool)"
-
-          gcloud compute instance-groups managed stop-instances "$MIG_NAME" \
-            --instances="$RUNNING" \
-            --region="$GCP_REGION" \
-            --project="$GCP_PROJECT" \
-            --quiet
+          # Notify only when a VM was actually stopped.
+          if echo "$RESULT" | jq -e '.result? == "stopped"' >/dev/null 2>&1; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Send Telegram notification
         if: always() && vars.TELEGRAM_CHAT_ID != '' && steps.stop.outputs.changed != 'false'
