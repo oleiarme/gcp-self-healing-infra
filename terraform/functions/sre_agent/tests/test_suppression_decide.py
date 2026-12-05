@@ -289,6 +289,21 @@ def test_adapter_mig_running_vm_picks_running_instance():
     assert kwargs["region"] == "us-central1"
 
 
+def test_adapter_mig_lookup_stays_out_of_instance_cache_metric(caplog):
+    """compute_api_calls_total (event=compute_api_call, label cache_hit)
+    measures the per-VM instance cache. The uncached MIG lookup must log
+    its own event, or every uptime alert drags the hit ratio down."""
+    client = MagicMock()
+    client.list_managed_instances.return_value = [_managed("RUNNING", 555, "n8n-abcd")]
+    with patch("google.cloud.compute_v1.RegionInstanceGroupManagersClient", return_value=client), \
+         caplog.at_level(logging.INFO, logger="sre_agent.suppression"):
+        GcpVmFacts().mig_running_vm()
+
+    events = [getattr(r, "event", None) for r in caplog.records]
+    assert "compute_api_call" not in events
+    assert "mig_instances_lookup" in events
+
+
 def _managed(status, id_, name):
     return MagicMock(
         instance_status=status, id=id_,

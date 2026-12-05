@@ -114,7 +114,9 @@ class TestE2EHappyPath:
             assert result == "ok"
 
             # Verify incident was marked as seen
-            mock_mark_seen.assert_called_once_with("inc-e2e-001")
+            mock_mark_seen.assert_called_once_with(
+                "inc-e2e-001", ttl_seconds=mock_settings.dedup_ttl_seconds
+            )
 
             # Verify context was gathered
             mock_gather.assert_called_once()
