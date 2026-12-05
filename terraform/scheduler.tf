@@ -54,7 +54,7 @@ resource "google_cloud_scheduler_job" "vm_morning_start" {
   description = "Start the stopped n8n VM from the MIG standby pool before 09:00 Lisbon."
   region      = var.region
   # 08:30: a standby start takes ~4 min to n8n /healthz 200.
-  schedule         = "30 8 * * *"
+  schedule         = "30 ${local.vm_start_hour} * * *"
   time_zone        = "Europe/Lisbon"
   attempt_deadline = "60s"
 
@@ -125,6 +125,19 @@ resource "google_workflows_workflow" "vm_nightly_stop" {
   call_log_level  = "LOG_ERRORS_ONLY"
   source_contents = file("${path.module}/workflows/vm_nightly_stop.yaml")
 
+  # Constants of workflows/vm_nightly_stop.yaml (read with sys.get_env).
+  # Env vars instead of templatefile(): the YAML is full of Workflows ${...}
+  # expressions that templatefile() would try to interpolate.
+  user_env_vars = {
+    MIG_NAME            = google_compute_region_instance_group_manager.mig.name
+    MIG_REGION          = google_compute_region_instance_group_manager.mig.region
+    MIN_AGE_SECONDS     = tostring(local.vm_boot_grace_seconds)
+    STOP_WINDOW_START_H = tostring(local.vm_stop_hour)
+    STOP_WINDOW_END_H   = tostring(local.vm_start_hour)
+    SNOOZE_FAST_NAME    = local.nightly_snooze_fast_name
+    SNOOZE_SLO_NAME     = local.nightly_snooze_slo_name
+  }
+
   depends_on = [
     google_project_service.workflows,
     google_project_iam_member.vm_scheduler_roles,
@@ -135,7 +148,7 @@ resource "google_cloud_scheduler_job" "vm_nightly_stop" {
   name             = "n8n-vm-nightly-stop"
   description      = "Run the n8n-vm-nightly-stop workflow at 20:00 Lisbon."
   region           = var.region
-  schedule         = "0 20 * * *"
+  schedule         = "0 ${local.vm_stop_hour} * * *"
   time_zone        = "Europe/Lisbon"
   attempt_deadline = "60s"
 
