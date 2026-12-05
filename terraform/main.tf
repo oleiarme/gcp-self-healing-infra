@@ -108,6 +108,19 @@ locals {
   # VM boot time: MIG auto-healing initial_delay_sec and the sre_agent
   # BOOTSTRAP_GRACE_SECONDS (alerts from a booting VM are suppressed).
   vm_boot_grace_seconds = 2400
+
+  # VM power schedule (Europe/Lisbon): Cloud Scheduler starts the VM at
+  # vm_start_hour:30 and runs the nightly stop workflow at vm_stop_hour:00.
+  # The workflow only stops a VM inside [vm_stop_hour, vm_start_hour) and
+  # only once it is vm_boot_grace_seconds old (a COS VM stopped during its
+  # first boot breaks its boot disk, post-mortem 2026-11-26).
+  vm_start_hour = 8
+  vm_stop_hour  = 20
+
+  # Nightly alert snoozes. The Monitoring API gives snoozes no labels, so
+  # the GitHub "Start VM" workflow finds them by these display names.
+  nightly_snooze_fast_name = "n8n planned nightly shutdown"
+  nightly_snooze_slo_name  = "n8n planned nightly shutdown (SLO windows)"
 }
 
 # COS image pinned by name (var.cos_image). Resolving `family = "cos-stable"`
