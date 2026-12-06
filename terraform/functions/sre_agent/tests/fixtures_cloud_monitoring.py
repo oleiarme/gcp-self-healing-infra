@@ -17,7 +17,7 @@ def real_alert(state: str = "open") -> dict:
             "scoping_project_id": "idealist-426118",
             "scoping_project_number": 866288700257,
             "url": "https://console.cloud.google.com/monitoring/alerting/incidents/0.opqiw61fsv7p",
-            "severity": "Critical",
+            "severity": "Warning",  # sre_vm_cpu_high is WARNING in sre_agent.tf
             "started_at": 1764493501,
             "state": state,
             "resource_id": "11223344",
