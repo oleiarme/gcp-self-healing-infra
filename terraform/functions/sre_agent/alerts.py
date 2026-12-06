@@ -96,9 +96,10 @@ def _payload_severity(value: Any) -> str | None:
     """Severity from the payload: Cloud Monitoring sends the policy's own
     severity ("Warning", "Critical", "Error", "No severity").
 
-    Terraform (sre_agent.tf) is the single place where severity is set, so the
-    payload wins. Returns None for values the Incident model does not accept;
-    the caller then keeps the handler's default.
+    The payload carries what the policy in sre_agent.tf says, so it wins over
+    the handler default; test_alerts.py keeps both equal, so a severity change
+    needs both files. Returns None for values the Incident model does not
+    accept ("Error" included); the caller then keeps the handler's default.
     """
     if not isinstance(value, str):
         return None

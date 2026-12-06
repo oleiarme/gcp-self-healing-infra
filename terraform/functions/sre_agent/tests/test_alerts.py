@@ -306,8 +306,9 @@ class TestRealPolicyPayload:
 
 
 class TestSeverityFromPayload:
-    """Severity is set once, per alert policy, in sre_agent.tf. Cloud Monitoring
-    copies it into incident.severity; the handler value is only a fallback.
+    """Severity is set per alert policy in sre_agent.tf. Cloud Monitoring
+    copies it into incident.severity; the handler value is only a fallback,
+    kept equal to Terraform by the contract test below.
     Before 2026-12-06 the agent ignored the payload, so changing a policy's
     severity in Terraform changed Telegram but not the agent's incident."""
 
