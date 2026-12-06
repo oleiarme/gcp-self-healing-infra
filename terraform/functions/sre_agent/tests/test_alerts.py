@@ -305,6 +305,55 @@ class TestRealPolicyPayload:
         assert labels == set(KIND_HANDLERS)
 
 
+class TestSeverityFromPayload:
+    """Severity is set per alert policy in sre_agent.tf. Cloud Monitoring
+    copies it into incident.severity; the handler value is only a fallback,
+    kept equal to Terraform by the contract test below.
+    Before 2026-12-06 the agent ignored the payload, so changing a policy's
+    severity in Terraform changed Telegram but not the agent's incident."""
+
+    def test_payload_severity_overrides_handler(self):
+        # handler says critical for mem; Terraform-side change to Warning wins
+        payload = _make_payload(policy_name="vm_memory_high",
+                                extra_fields={"severity": "Warning"})
+        assert parse_alert(payload).severity == "warning"
+
+    def test_payload_severity_is_case_insensitive(self):
+        payload = _make_payload(policy_name="vm_cpu_high",
+                                extra_fields={"severity": "CRITICAL"})
+        assert parse_alert(payload).severity == "critical"
+
+    @pytest.mark.parametrize("value", [None, "", "No severity", "Error", 3])
+    def test_unusable_payload_severity_falls_back_to_handler(self, value):
+        extra = {} if value is None else {"severity": value}
+        payload = _make_payload(policy_name="vm_memory_high", extra_fields=extra)
+        assert parse_alert(payload).severity == "critical"
+
+    def test_terraform_severity_matches_handler_fallback(self):
+        """The fallback must not lie: for each policy in sre_agent.tf with an
+        sre_kind label, its severity equals the handler default. Catches a
+        Terraform change that forgot the Python side (or the reverse)."""
+        import os
+        import re
+
+        tf = os.path.join(os.path.dirname(__file__), "..", "..", "..", "sre_agent.tf")
+        with open(tf, encoding="utf-8") as f:
+            text = f.read()
+        blocks = re.split(r'(?m)^resource\s+"google_monitoring_alert_policy"', text)[1:]
+        pairs = {}
+        for block in blocks:
+            kind = re.search(r'sre_kind\s*=\s*"([^"]+)"', block)
+            sev = re.search(r'(?m)^\s*severity\s*=\s*"([^"]+)"', block)
+            if kind and sev:
+                pairs[kind.group(1)] = sev.group(1).lower()
+
+        assert set(pairs) == set(KIND_HANDLERS)
+        for sre_kind, tf_severity in pairs.items():
+            _, py_severity = KIND_HANDLERS[sre_kind]({})
+            assert tf_severity == py_severity, (
+                f"{sre_kind}: sre_agent.tf says {tf_severity}, alerts.py says {py_severity}")
+
+
 class TestRealPayloadTypes:
     """Since 2026-11-30 10:37 every real alert crashed parse_alert with
     "AttributeError: 'int' object has no attribute 'replace'": started_at is

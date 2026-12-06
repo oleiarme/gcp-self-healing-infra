@@ -1,7 +1,8 @@
 """Парсинг алертов Cloud Monitoring.
 
 Функция parse_alert(payload) -> Incident | None:
-  - Маппинг policy_name → kind и severity
+  - Маппинг policy_name → kind; severity из payload (задан в Terraform),
+    значение обработчика — запасное
   - Валидация обязательных полей
   - Registry-паттерн KIND_HANDLERS для расширяемости
 
@@ -91,6 +92,21 @@ def _parse_timestamp(value: str | int | float | None) -> datetime:
         return _EPOCH
 
 
+def _payload_severity(value: Any) -> str | None:
+    """Severity from the payload: Cloud Monitoring sends the policy's own
+    severity ("Warning", "Critical", "Error", "No severity").
+
+    The payload carries what the policy in sre_agent.tf says, so it wins over
+    the handler default; test_alerts.py keeps both equal, so a severity change
+    needs both files. Returns None for values the Incident model does not
+    accept ("Error" included); the caller then keeps the handler's default.
+    """
+    if not isinstance(value, str):
+        return None
+    lowered = value.strip().lower()
+    return lowered if lowered in ("warning", "critical") else None
+
+
 def _extract_vm_name(resource_name: str | None) -> str:
     """Extract VM instance name from GCP resource_name path.
 
@@ -162,7 +178,8 @@ def parse_alert(payload: Any) -> "Incident | None":
     if handler is None:
         return None
 
-    kind, severity = handler(incident_data)
+    kind, default_severity = handler(incident_data)
+    severity = _payload_severity(incident_data.get("severity")) or default_severity
 
     # --- Extract started_at (fallback to observed_time) ---
     started_at_raw = incident_data.get("started_at") or incident_data.get("observed_time")
