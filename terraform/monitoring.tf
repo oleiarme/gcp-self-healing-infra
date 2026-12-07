@@ -219,12 +219,12 @@ resource "google_monitoring_alert_policy" "slo_slow_burn" {
 }
 
 # ------------------------------------------------------------
-# Log-based metric — startup script CRITICAL lines (Ubuntu legacy)
+# Log-based metric — startup script CRITICAL lines
 # ------------------------------------------------------------
 # On Ubuntu VMs (scripts/startup.sh), Ops Agent shipped /var/log/startup.log
-# under logName "startup_log". On COS (scripts/startup_cos.sh), Ops Agent is
-# absent and startup logs stay in local /var/log/startup.log; startup failures
-# surface via healthz/MIG auto-heal instead. Kept for backwards compatibility.
+# under logName "startup_log". On COS there is no such agent, so
+# scripts/startup_cos.sh (startup_failed) writes the "CRITICAL: startup
+# failed" entry to logName "startup_log" through the Logging API itself.
 
 resource "google_logging_metric" "n8n_startup_critical" {
   name    = "n8n/startup_critical"
