@@ -40,8 +40,6 @@ jobs:
     if: needs.changes.outputs.terraform == 'true'
     name: Validate & Lint
     runs-on: ubuntu-latest
-    env:
-      TF_PLUGIN_CACHE_DIR: ${{ runner.temp }}/terraform-plugin-cache
     defaults:
       run:
         working-directory: ./terraform
@@ -58,6 +56,8 @@ jobs:
           key: terraform-${{ runner.os }}-${{ hashFiles('**/.terraform.lock.hcl') }}
 
       - name: Terraform Init
+        env:
+          TF_PLUGIN_CACHE_DIR: ${{ runner.temp }}/terraform-plugin-cache
         run: |
           mkdir -p "$TF_PLUGIN_CACHE_DIR"
           terraform init -backend=false
