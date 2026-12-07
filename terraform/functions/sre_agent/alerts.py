@@ -85,10 +85,13 @@ def _parse_timestamp(value: str | int | float | None) -> datetime:
         except (OverflowError, OSError, ValueError):
             return _EPOCH
     try:
-        # Handle 'Z' suffix and standard ISO format
+        # Handle 'Z' suffix and standard ISO format; attach UTC if naive.
         cleaned = value.replace("Z", "+00:00")
-        return datetime.fromisoformat(cleaned)
-    except (ValueError, TypeError):
+        parsed = datetime.fromisoformat(cleaned)
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        return parsed
+    except (ValueError, TypeError, AttributeError):
         return _EPOCH
 
 
@@ -112,12 +115,13 @@ def _extract_vm_name(resource_name: str | None) -> str:
 
     Example: 'projects/p/zones/z/instances/my-vm' → 'my-vm'
     """
-    if not resource_name:
+    if not isinstance(resource_name, str) or not resource_name.strip():
         return ""
     # Cloud Monitoring sends "<project> <instance-name>" (space-separated),
     # not a resource path.
     if "/" not in resource_name:
-        return resource_name.split()[-1]
+        parts = resource_name.split()
+        return parts[-1] if parts else ""
     parts = resource_name.split("/")
     # Format: projects/{project}/zones/{zone}/instances/{instance}
     try:
@@ -186,22 +190,28 @@ def parse_alert(payload: Any) -> "Incident | None":
     started_at = _parse_timestamp(started_at_raw)
 
     # --- Extract resource info ---
+    resource_labels = incident_data.get("resource", {})
+    resource_type = (
+        resource_labels.get("type") if isinstance(resource_labels, dict) else None
+    )
     resource_name = incident_data.get("resource_name", "")
     vm_name = _extract_vm_name(resource_name)
 
     resource: dict[str, str] = {}
-    if vm_name:
+    if vm_name and resource_type != "uptime_url":
         resource["vm"] = vm_name
 
-    # Extract public_host if available in resource labels or condition
-    resource_labels = incident_data.get("resource", {})
+    # Extract public_host from resource labels (Cloud Monitoring uptime_url uses
+    # `host`; synthetic/legacy payloads may send `public_host`).
     if isinstance(resource_labels, dict):
         labels = resource_labels.get("labels", {})
-        if isinstance(labels, dict) and "public_host" in labels:
-            resource["public_host"] = labels["public_host"]
-        # Numeric GCE id: CPU metrics and audit logs filter on it, not on name.
-        if isinstance(labels, dict) and labels.get("instance_id"):
-            resource["instance_id"] = str(labels["instance_id"])
+        if isinstance(labels, dict):
+            host = labels.get("public_host") or labels.get("host")
+            if host:
+                resource["public_host"] = str(host)
+            # Numeric GCE id: CPU metrics and audit logs filter on it, not on name.
+            if labels.get("instance_id"):
+                resource["instance_id"] = str(labels["instance_id"])
 
     # --- Build Incident (deterministic — no randomness, no timestamps from clock) ---
     return Incident(

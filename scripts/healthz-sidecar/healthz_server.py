@@ -21,6 +21,8 @@ import json
 import os
 import socket
 import socketserver
+import sys
+import threading
 import time
 import urllib.request
 import urllib.error
@@ -29,6 +31,7 @@ import psycopg2
 
 # Configuration from environment
 BOOTSTRAP_WINDOW_SECONDS = int(os.environ.get("BOOTSTRAP_WINDOW_SECONDS", "1800"))
+CACHE_TTL_SECONDS = float(os.environ.get("HEALTHZ_CACHE_TTL_SECONDS", "3.0"))
 POSTGRES_HOST = os.environ.get("POSTGRES_HOST", "postgres")
 POSTGRES_PORT = int(os.environ.get("POSTGRES_PORT", "5432"))
 POSTGRES_USER = os.environ.get("POSTGRES_USER", "n8n")
@@ -38,6 +41,9 @@ N8N_URL = os.environ.get("N8N_URL", "http://n8n:5678/healthz")
 CLOUDFLARED_METRICS_URL = os.environ.get("CLOUDFLARED_METRICS_URL", "http://cloudflared:2000/ready")
 
 PORT = int(os.environ.get("HEALTHZ_PORT", "8080"))
+
+_CACHE_LOCK = threading.Lock()
+_CHECK_CACHE: dict[bool, tuple[float, bool, list[dict]]] = {}
 
 
 
@@ -76,6 +82,7 @@ def check_postgres() -> dict:
             password=POSTGRES_PASSWORD,
             dbname=POSTGRES_DB,
             connect_timeout=3,
+            options="-c statement_timeout=3000",
         )
 
         try:
@@ -96,25 +103,28 @@ def check_postgres() -> dict:
         }
 
     except Exception as e:
+        print(f"healthz postgres check failed: {e}", file=sys.stderr, flush=True)
         return {
             "ok": False,
             "check": "postgres",
-            "error": str(e),
+            "error": "postgres unavailable",
         }
 
 def check_n8n() -> dict:
-    """Check n8n /healthz responds with HTTP 200 in < 2s."""
+    """Check n8n /healthz responds with HTTP 200."""
     start = time.time()
     try:
         req = urllib.request.Request(N8N_URL, method="GET")
-        with urllib.request.urlopen(req, timeout=2) as resp:
+        with urllib.request.urlopen(req, timeout=4) as resp:
+            status = resp.status
             resp.read()
             elapsed = time.time() - start
-            if elapsed > 2.0:
-                return {"ok": False, "check": "n8n", "error": f"too slow: {elapsed:.2f}s"}
-            return {"ok": True, "check": "n8n", "latency_ms": int(elapsed * 1000)}
+            if status == 200:
+                return {"ok": True, "check": "n8n", "latency_ms": int(elapsed * 1000)}
+            return {"ok": False, "check": "n8n", "error": f"HTTP {status}"}
     except Exception as e:
-        return {"ok": False, "check": "n8n", "error": str(e)}
+        print(f"healthz n8n check failed: {e}", file=sys.stderr, flush=True)
+        return {"ok": False, "check": "n8n", "error": "n8n unavailable"}
 
 
 def check_cloudflared() -> dict:
@@ -129,23 +139,33 @@ def check_cloudflared() -> dict:
                 return {"ok": True, "check": "cloudflared", "latency_ms": int(elapsed * 1000)}
             return {"ok": False, "check": "cloudflared", "error": f"HTTP {status}"}
     except Exception as e:
-        return {"ok": False, "check": "cloudflared", "error": str(e)}
+        print(f"healthz cloudflared check failed: {e}", file=sys.stderr, flush=True)
+        return {"ok": False, "check": "cloudflared", "error": "cloudflared unavailable"}
 
 
 def run_deep_checks(include_tunnel: bool = True) -> tuple[bool, list[dict]]:
-    """Run deep checks. Returns (all_ok, results)."""
-    results = [
-        check_postgres(),
-        check_n8n(),
-    ]
-    if include_tunnel:
-        results.append(check_cloudflared())
-    all_ok = all(r["ok"] for r in results)
-    return all_ok, results
+    """Run deep checks with short single-flight caching. Returns (all_ok, results)."""
+    with _CACHE_LOCK:
+        now = time.monotonic()
+        cached = _CHECK_CACHE.get(include_tunnel)
+        if cached is not None and CACHE_TTL_SECONDS > 0 and (now - cached[0]) < CACHE_TTL_SECONDS:
+            return cached[1], cached[2]
+
+        results = [
+            check_postgres(),
+            check_n8n(),
+        ]
+        if include_tunnel:
+            results.append(check_cloudflared())
+        all_ok = all(r["ok"] for r in results)
+        _CHECK_CACHE[include_tunnel] = (time.monotonic(), all_ok, results)
+        return all_ok, results
 
 
 class HealthHandler(http.server.BaseHTTPRequestHandler):
     """HTTP request handler for health endpoints."""
+
+    timeout = 10
 
     def log_message(self, format, *args):
         """Suppress default access logging to reduce noise."""

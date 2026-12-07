@@ -11,6 +11,7 @@ Requirements: 5.3
 from __future__ import annotations
 
 import json
+import re
 from typing import TYPE_CHECKING, Optional
 
 if TYPE_CHECKING:
@@ -178,6 +179,10 @@ def format_user_prompt(
                         logs_lines.append(str(entry))
 
     logs_section = "\n".join(logs_lines) if logs_lines else "(no logs collected)"
+    # Prevent prompt-injection delimiter breakout from untrusted container logs.
+    logs_section = re.sub(
+        r"</?untrusted_log>", "[untrusted_log_tag]", logs_section, flags=re.IGNORECASE
+    )
 
     # Collect metrics from signals
     metrics_lines: list[str] = []
