@@ -85,9 +85,9 @@ class TestSettingsDefaults:
         assert s.max_context_tokens == 12000
 
     def test_processing_timeout_seconds_default(self):
-        """PROCESSING_TIMEOUT_SECONDS defaults to 240."""
+        """PROCESSING_TIMEOUT_SECONDS defaults to 180."""
         s = self._make_settings()
-        assert s.processing_timeout_seconds == 240
+        assert s.processing_timeout_seconds == 180
 
     def test_log_lookback_minutes_default(self):
         """LOG_LOOKBACK_MINUTES defaults to 5."""

@@ -197,7 +197,10 @@ def sre_agent(cloud_event: Any) -> str:
     if is_duplicate(incident.id):
         return "duplicate"
 
-    mark_seen(incident.id, ttl_seconds=settings.dedup_ttl_seconds)
+    # Atomic claim inside Firestore transaction closes the TOCTOU window
+    # between concurrent Pub/Sub deliveries of the same incident_id.
+    if mark_seen(incident.id, ttl_seconds=settings.dedup_ttl_seconds) is False:
+        return "duplicate"
 
     # ─── Layer 2: Suppression (Req 9.2, 9.3) ─────────────────────────
     # Live Migration ±300s, then bootstrap grace (see suppression.py)

@@ -1,9 +1,14 @@
 # Error Budget Policy
 
-> SLO: **99.5 % uptime over a 28-day rolling window**, measured by the
-> external `google_monitoring_uptime_check_config.n8n` probe against
-> `https://<n8n_public_host>/healthz`. Error budget is therefore **0.5 %
-> of 28d = ~3.36 hours** of permitted unavailability per window.
+> SLO: **99.5 % uptime over a 28-day rolling window during the scheduled
+> service hours (`09:00–20:00 Europe/Lisbon`)**, measured by the external
+> `google_monitoring_uptime_check_config.n8n` probe against
+> `https://<n8n_public_host>/healthz`. Planned nightly shutdowns
+> (`20:00–08:30 Europe/Lisbon`, `terraform/scheduler.tf`) are excluded
+> from error-budget consumption (their alerts are snoozed by
+> `n8n-vm-nightly-stop`). Effective error budget over 28 service days
+> (~308 service hours) is **0.5 % ≈ 1.54 hours** (or **~3.36 hours** when
+> running 24/7 with scheduling disabled).
 >
 > This policy defines what happens as that budget is consumed. It is
 > operational — the number itself is the source of truth, not the owner's
@@ -54,11 +59,15 @@ This is deliberately low-tech:
 ### Reviewer checklist before approving a deploy
 
 1. Open the Cloud Monitoring dashboard published by Terraform
-   (`google_monitoring_dashboard.n8n_slo`, output `dashboard_id`). Read
-   the current 28-day uptime percentage.
-2. Compute `budget_consumed = (99.5 - current_uptime_pct) / 0.5 * 100 %`.
-   > e.g. 99.3 % uptime → consumed 40 % → Cautionary.
-3. Match to the table above. If the state is Tight or worse, refuse
+   (`google_monitoring_dashboard.n8n_slo`, output `dashboard_id`).
+2. Check whether `slo_fast_burn` (1h) or `slo_slow_burn` (6h) fired
+   outside the planned nightly stop (`20:00–09:05 Europe/Lisbon`), and
+   read the uptime ratio during active service hours (`09:00–20:00`
+   Lisbon; note that raw 24/7 uptime probes include the 12.5 h planned
+   nightly stop because snoozes mute alerts, not probes).
+3. Compute `budget_consumed = (99.5 - service_window_uptime_pct) / 0.5 * 100 %`.
+   > e.g. 99.3 % uptime during service hours → consumed 40 % → Cautionary.
+4. Match to the table above. If the state is Tight or worse, refuse
    approval unless:
    - the change is an explicit reliability / security fix-forward, AND
    - there is a written line in the PR description naming which action

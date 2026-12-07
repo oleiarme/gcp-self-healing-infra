@@ -1,46 +1,33 @@
 # On-Call Rotation
 
 > This file is the canonical source for who gets paged when. Cloud
-> Monitoring notification channels (email, Slack — see
-> `terraform/monitoring.tf`) deliver to the rotation; this file defines
-> the rotation itself.
+> Monitoring notification channels (email, Slack, Telegram — see
+> `terraform/monitoring.tf` and `terraform/telegram.tf`) deliver to the
+> owner/rotation; this file defines SLAs and channel wiring.
 >
-> Single-service Free-Tier deployment — the rotation is intentionally
-> flat (primary + backup, one week each). There is no secondary pager or
-> follow-the-sun tier.
+> Single-maintainer Free-Tier deployment — the roster defaults to the
+> repository owner (`@oleiarme`). Expand to a weekly primary/backup
+> rotation if multiple operators share on-call duty.
 
 ## Roster
 
 | Role | Member | GitHub | Timezone | Notes |
 |---|---|---|---|---|
-| Primary | TBD | @tbd | UTC+? | Owns P1/P2 acks |
-| Backup | TBD | @tbd | UTC+? | Takes the pager on primary sick day / vacation |
-| Escalation | TBD (eng manager) | @tbd | UTC+? | Called if primary + backup both miss 2× ack SLA |
+| Primary | Repo owner | `@oleiarme` | `Europe/Lisbon` | Owns P1/P2 acks and deploys |
+| Backup | Optional (single-operator repo) | — | — | Assign when sharing on-call |
+| Escalation | Repo owner | `@oleiarme` | `Europe/Lisbon` | Post-mortem and budget-freeze decisions |
 
 > Update this table in-place whenever the rotation changes. Commits to
 > this file do not require running Terraform; they only affect human
 > process.
 
-## Rotation schedule
-
-| Week start (Monday, UTC) | Primary | Backup |
-|---|---|---|
-| 2026-W01 | @tbd            | TBD |
-| 2026-W02 | @tbd            | TBD |
-| …        | …                | …    |
-
-Rotation cadence: **one week**, Monday 00:00 UTC → next Monday 00:00
-UTC. Hand-off is async (Slack message in `#n8n-ops` confirming the
-primary has read the runbook and has `gcloud` configured on their
-workstation).
-
 ## SLAs
 
 | Severity | Signal | Ack SLA | Resolve SLA | Channel |
 |---|---|---|---|---|
-| P1 | SLO fast-burn (14.4×) OR startup_critical OR log_ingestion_absent | 15 min | 2 h | PagerDuty (or primary phone if PD is not provisioned) |
-| P2 | SLO slow-burn (6×) OR repeated startup_critical within 24h | 1 h | 8 h | Slack `#n8n-ops` |
-| P3 | Single startup failure, one-off uptime-check blip | next business day | 72 h | GitHub issue |
+| P1 | `uptime_fail_fast` OR `slo_fast_burn` (14.4×) OR `log_ingestion_absent` OR `sre_vm_memory_high` (OOM) OR `sre_postgres_fatal` | 15 min | 2 h | Email + Telegram (`n8n-telegram-alert` + `sre-agent`) + Slack |
+| P2 | `slo_slow_burn` (6×) OR `uptime_error_rate_fast` OR `backup_critical` OR `sre_agent_health_degraded` OR billing budget ≥ 90% | 1 h | 8 h | Email + Telegram + Slack `#n8n-ops` |
+| P3 | Single `startup_critical` (WARNING), `mig_autohealing`, `uptime_latency_high`, `sre_vm_cpu_high`, `sre_n8n_error_spike` | next business day | 72 h | Telegram + Email / GitHub issue |
 
 Escalation policy:
 - Missed ack SLA × 1 → page backup.
@@ -52,10 +39,16 @@ Escalation policy:
 The corresponding Terraform-managed channels are:
 
 - `google_monitoring_notification_channel.email` — always on, address is
-  `var.oncall_email` (a team inbox, not an individual's personal email).
-- `google_monitoring_notification_channel.slack` — provisioned only when
+  `var.oncall_email`.
+- `google_monitoring_notification_channel.slack` — provisioned when
   `var.slack_auth_token` is set. Posts to `var.slack_channel` (default
   `#n8n-ops`).
+- `google_monitoring_notification_channel.telegram` — provisioned when
+  `var.telegram_bot_token` is set and `var.telegram_monitoring_alerts = true`
+  (`terraform/telegram.tf`, forwards via `n8n-telegram-alert`).
+- `google_monitoring_notification_channel.sre_agent_pubsub` — routes
+  diagnostic policies (`terraform/sre_agent.tf`) to the `sre-agent` Cloud
+  Function, which sends structured root-cause diagnoses to Telegram.
 
 Adding a per-person channel (PagerDuty, phone) is out of scope for this
 repo; configure those downstream in PagerDuty itself and use the email
@@ -93,12 +86,6 @@ Alert → who gets paged:
 ```
 Cloud Monitoring alert policy fires
   ↓
-notification_channels = [email, slack (if var.slack_auth_token)]
-  ↓
-email → PagerDuty service integration (configured out-of-band)
-         → primary on-call phone
-         → (missed ack × 1) → backup phone
-         → (missed ack × 2) → escalation phone
-  ↓
-slack `#n8n-ops` channel → everyone sees the alert in parallel
+human-facing policies → [email, slack (optional), telegram (via Pub/Sub → n8n-telegram-alert)]
+SRE diagnostic policies → sre-incidents Pub/Sub → sre-agent → Telegram diagnosis (🚨/🔍/🛠)
 ```

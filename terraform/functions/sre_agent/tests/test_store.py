@@ -149,23 +149,31 @@ class TestIsDuplicate:
 class TestMarkSeen:
     """Req 4.1: mark_seen writes dedup document to Firestore."""
 
+    @patch("sre_agent.store.firestore.transactional", lambda fn: fn)
     @patch("sre_agent.store._get_db")
     def test_writes_document_with_ttl(self, mock_get_db):
-        """mark_seen creates document with seen_at and ttl_expires_at."""
+        """mark_seen atomically claims document with seen_at and ttl_expires_at."""
         from sre_agent.store import mark_seen
 
         mock_db = MagicMock()
         mock_get_db.return_value = mock_db
         mock_doc_ref = MagicMock()
+        mock_snap = MagicMock()
+        mock_snap.exists = False
+        mock_doc_ref.get.return_value = mock_snap
         mock_db.collection.return_value.document.return_value = mock_doc_ref
+        mock_txn = MagicMock()
+        mock_db.transaction.return_value = mock_txn
 
-        mark_seen("inc-test-001", ttl_seconds=3600)
+        claimed = mark_seen("inc-test-001", ttl_seconds=3600)
 
+        assert claimed is True
         mock_db.collection.assert_called_with("incidents")
         mock_db.collection.return_value.document.assert_called_with("inc-test-001")
-        mock_doc_ref.set.assert_called_once()
+        mock_doc_ref.get.assert_called_once_with(transaction=mock_txn)
+        mock_txn.set.assert_called_once()
 
-        call_data = mock_doc_ref.set.call_args[0][0]
+        call_data = mock_txn.set.call_args[0][1]
         assert "seen_at" in call_data
         assert "ttl_expires_at" in call_data
 
@@ -176,12 +184,10 @@ class TestMarkSeen:
 
         mock_db = MagicMock()
         mock_get_db.return_value = mock_db
-        mock_db.collection.return_value.document.return_value.set.side_effect = Exception(
-            "Firestore unavailable"
-        )
+        mock_db.transaction.side_effect = Exception("Firestore unavailable")
 
-        # Should not raise
-        mark_seen("inc-test-001", ttl_seconds=3600)
+        # Should not raise and returns True (allow processing)
+        assert mark_seen("inc-test-001", ttl_seconds=3600) is True
 
 
 # --- Tests: today_cost_usd ---

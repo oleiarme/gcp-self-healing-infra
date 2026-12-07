@@ -108,6 +108,20 @@ resource "google_service_account" "sre_agent" {
   description  = "Read-only SA for the SRE auto-diagnostics Cloud Function. NO write roles allowed."
 }
 
+# Dedicated least-privilege SA for Eventarc → Cloud Run delivery, avoiding any
+# reliance on the default Compute Engine SA having legacy roles/editor.
+resource "google_service_account" "sre_agent_invoker" {
+  account_id   = "sre-agent-invoker"
+  display_name = "SRE agent Eventarc invoker"
+  description  = "Least-privilege SA used by Eventarc to deliver sre-incidents Pub/Sub events to sre-agent."
+}
+
+resource "google_project_iam_member" "sre_agent_invoker_eventarc" {
+  project = var.project_id
+  role    = "roles/eventarc.eventReceiver"
+  member  = "serviceAccount:${google_service_account.sre_agent_invoker.email}"
+}
+
 # roles/logging.viewer — read Cloud Logging entries for context gathering
 resource "google_project_iam_member" "sre_agent_logging_viewer" {
   project = var.project_id
@@ -297,8 +311,9 @@ resource "google_cloudfunctions2_function" "sre_agent" {
       LOG_LINES_PER_CONTAINER = "100"
       MAX_CONTEXT_TOKENS      = "12000"
 
-      # Processing
-      PROCESSING_TIMEOUT_SECONDS = "240"
+      # Processing (180s leaves 120s headroom for Telegram notify before the
+      # 300s Cloud Function timeout)
+      PROCESSING_TIMEOUT_SECONDS = "180"
 
       # OS profile
       HOST_OS = "cos"
@@ -334,10 +349,11 @@ resource "google_cloudfunctions2_function" "sre_agent" {
   }
 
   event_trigger {
-    trigger_region = var.region
-    event_type     = "google.cloud.pubsub.topic.v1.messagePublished"
-    pubsub_topic   = google_pubsub_topic.sre_incidents.id
-    retry_policy   = "RETRY_POLICY_RETRY"
+    trigger_region        = var.region
+    event_type            = "google.cloud.pubsub.topic.v1.messagePublished"
+    pubsub_topic          = google_pubsub_topic.sre_incidents.id
+    retry_policy          = "RETRY_POLICY_RETRY"
+    service_account_email = google_service_account.sre_agent_invoker.email
   }
 
   depends_on = [
@@ -346,11 +362,20 @@ resource "google_cloudfunctions2_function" "sre_agent" {
     google_project_service.cloudfunctions_v2,
     google_project_service.artifactregistry_api,
     google_project_service.sre_cloudbuild,
+    google_project_iam_member.sre_agent_invoker_eventarc,
     google_secret_manager_secret_version.sre_llm_key_v,
     google_secret_manager_secret_iam_member.sre_agent_llm_key_access,
     google_secret_manager_secret_iam_member.sre_agent_tg_token_access,
     google_secret_manager_secret_version.telegram_bot_token_v,
   ]
+}
+
+resource "google_cloud_run_service_iam_member" "sre_agent_invoker" {
+  project  = var.project_id
+  location = google_cloudfunctions2_function.sre_agent.location
+  service  = google_cloudfunctions2_function.sre_agent.name
+  role     = "roles/run.invoker"
+  member   = "serviceAccount:${google_service_account.sre_agent_invoker.email}"
 }
 
 # ==========================================

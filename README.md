@@ -441,7 +441,6 @@ A Cloud Function (`n8n-telegram-alert`) is triggered by Pub/Sub on deploy events
 │   └── postmortems/
 ├── CLAUDE.md                           # AI assistant constitution (caveman mode)
 ├── Runbook.md                          # Incident playbook
-├── renovate.json                       # Renovate bot config
 └── README.md
 ```
 
@@ -465,11 +464,15 @@ After `terraform apply`:
 | Scenario | Section |
 |---|---|
 | VM was auto-recreated by MIG | [§1](Runbook.md#1-mig-recreated-vm-health-check-failed) |
-| VM stuck in boot loop / startup timeout | [§2](Runbook.md#2-startup-timeout--boot-loop) |
-| Rotate DB password / n8n key / CF token | [§3](Runbook.md#3-secret-rotation) |
-| Manual Terraform redeploy | [§4](Runbook.md#4-mig-update--terraform-redeploy) |
-| Postgres backup / restore / zonal failover | [§5](Runbook.md#5-backup--dr) |
-| Escalation matrix & post-mortem trigger | [§6](Runbook.md#6-escalation--on-call) |
+| Persistent disk not attached | [§2](Runbook.md#2-persistent-disk-not-attached-startup-failed) |
+| VM stuck in boot loop / startup timeout | [§3](Runbook.md#3-startup-timeout--boot-loop) |
+| In-place app update (no VM recreate) | [§4](Runbook.md#4-application-update-in-place-deploy) |
+| Rotate DB password / n8n key / CF token | [§5](Runbook.md#5-secret-rotation) |
+| Manual Terraform redeploy | [§6](Runbook.md#6-infrastructure-redeploy-terraform) |
+| Postgres backup / restore / DR | [§7](Runbook.md#7-backup--dr) |
+| Billing budget alert | [§8](Runbook.md#8-billing-budget-alert) |
+| Escalation matrix & post-mortem trigger | [§9](Runbook.md#9-escalation--on-call) |
+| SRE Agent auto-diagnostics | [§10](Runbook.md#10-sre-agent-auto-diagnostics) |
 
 ## VM Schedule
 
@@ -478,7 +481,7 @@ To reduce Free Tier egress and IP costs when n8n is not actively used, the VM is
 - **Start: 08:30, Cloud Scheduler** job `n8n-vm-morning-start` (`terraform/scheduler.tf`). It PATCHes the MIG with `targetSize=1, targetStoppedSize=0`, which starts the stopped VM; n8n is healthy at ~08:35 (a cold start, e.g. after a template update, at ~08:50). Cloud Scheduler fires on the minute. The job reports only whether the PATCH was accepted; if the MIG then fails to start the VM, the uptime alerts after 09:05 report it.
 - **Stop: 20:00, Cloud Scheduler + Workflows** job `n8n-vm-nightly-stop` (`terraform/workflows/vm_nightly_stop.yaml`). The workflow waits (up to 2 h) until the MIG is idle and the VM is at least 40 min old — a VM is never stopped during its first boot — creates the alert snoozes, re-checks, then stops the VM. Alert snoozes end at fixed times: 09:05 (symptom alerts) and 15:05 (burn-rate alerts). Test without side effects: `gcloud workflows run n8n-vm-nightly-stop --location=us-central1 --data='{"dry_run":true,"force":true}'`.
 - **Fallback stop: 20:00-07:59, GitHub Actions** `schedule-vm-stop.yml` (hourly cron + Lisbon-time gate, same guards). GitHub runs scheduled workflows late or skips them (~2 runs a day). The window closes at 08:00 so a late run cannot stop the freshly started VM.
-- **Fallback start: GitHub Actions** `schedule-vm-start.yml` (09:00-19:59 gate). It skips when the VM is already RUNNING.
+- **Fallback start: GitHub Actions** `schedule-vm-start.yml` (09:00-18:59 gate). It skips when the VM is already RUNNING.
 
 The night stop does not delete the VM: it is stopped into the MIG **standby pool** (`stop-instances`), so the boot disk with cached Docker images survives. The morning start then skips the image pull:
 
