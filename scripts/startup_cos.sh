@@ -112,17 +112,21 @@ fi
 # "CRITICAL: startup failed") only sees what is written here through the
 # Logging API.
 startup_failed() { # reason
-  local text token md="http://metadata.google.internal/computeMetadata/v1"
-  text="CRITICAL: startup failed — $(printf '%s' "$1" | tr -d '"\\')"
+  local text token inst_id zone md="http://metadata.google.internal/computeMetadata/v1"
+  text="CRITICAL: startup failed — $(printf '%s' "$1" | tr -d '"\\\r\n')"
   echo "❌ $text"
   # Fresh token: the boot can outlive the one fetched at the start.
-  token=$(curl -s -H "Metadata-Flavor: Google" "$md/instance/service-accounts/default/token" | sed -n 's/.*"access_token":"\([^"]*\)".*/\1/p')
+  # Guard metadata calls with || true so set -e + pipefail never abort
+  # before falling back to ACCESS_TOKEN or posting the CRITICAL page.
+  token=$(curl -sf --max-time 10 -H "Metadata-Flavor: Google" "$md/instance/service-accounts/default/token" | sed -n 's/.*"access_token":"\([^"]*\)".*/\1/p' || true)
   [ -n "$token" ] || token="$${ACCESS_TOKEN:-}"
+  inst_id=$(curl -sf --max-time 10 -H "Metadata-Flavor: Google" "$md/instance/id" || true)
+  zone=$(curl -sf --max-time 10 -H "Metadata-Flavor: Google" "$md/instance/zone" | sed 's#.*/##' || true)
   # -f: an HTTP error (401, 5xx) must count as a failure; duplicates are harmless.
   curl -sf -o /dev/null --retry 3 --retry-all-errors --max-time 30 -X POST \
     -H "Authorization: Bearer $token" \
     -H "Content-Type: application/json" \
-    -d "{\"entries\":[{\"logName\":\"projects/$PROJECT_ID/logs/startup_log\",\"resource\":{\"type\":\"gce_instance\",\"labels\":{\"instance_id\":\"$(curl -s -H 'Metadata-Flavor: Google' "$md/instance/id")\",\"zone\":\"$(curl -s -H 'Metadata-Flavor: Google' "$md/instance/zone" | sed 's#.*/##')\"}},\"severity\":\"CRITICAL\",\"textPayload\":\"$text\"}]}" \
+    -d "{\"entries\":[{\"logName\":\"projects/$PROJECT_ID/logs/startup_log\",\"resource\":{\"type\":\"gce_instance\",\"labels\":{\"instance_id\":\"$inst_id\",\"zone\":\"$zone\"}},\"severity\":\"CRITICAL\",\"textPayload\":\"$text\"}]}" \
     "https://logging.googleapis.com/v2/entries:write" || echo "⚠️ Could not write the CRITICAL line to Cloud Logging" >&2
   exit 1
 }
@@ -148,8 +152,7 @@ fetch_secret() {
 
 echo "=== Checking Secret Manager access ==="
 if ! retry fetch_secret "${DB_SECRET_NAME}" >/dev/null; then
-  echo "❌ Cannot access Secret Manager"
-  exit 1
+  startup_failed "Cannot access Secret Manager (${DB_SECRET_NAME})"
 fi
 
 # ==========================================
@@ -157,18 +160,15 @@ fi
 # ==========================================
 echo "=== Get Secrets from Secret Manager ==="
 DB_PASSWORD=$(retry fetch_secret "${DB_SECRET_NAME}") || {
-  echo "❌ CRITICAL: Failed to fetch DB_PASSWORD"
-  exit 1
+  startup_failed "Failed to fetch DB_PASSWORD from Secret Manager"
 }
 
 N8N_KEY=$(retry fetch_secret "${N8N_KEY_SECRET_NAME}") || {
-  echo "❌ CRITICAL: Failed to fetch N8N_KEY"
-  exit 1
+  startup_failed "Failed to fetch N8N_KEY from Secret Manager"
 }
 
 CF_TOKEN=$(retry fetch_secret "${CF_TUNNEL_SECRET_NAME}") || {
-  echo "❌ CRITICAL: Failed to fetch CF_TOKEN"
-  exit 1
+  startup_failed "Failed to fetch CF_TOKEN from Secret Manager"
 }
 
 echo "✅ All secrets fetched successfully."
@@ -191,8 +191,7 @@ done
 
 DATA_DISK="/dev/disk/by-id/google-n8n-data"
 if [ ! -b "$DATA_DISK" ]; then
-  echo "❌ CRITICAL: Persistent disk not attached"
-  exit 1
+  startup_failed "Persistent disk $DATA_DISK not attached"
 fi
 
 # Format only if provably blank (never wipe a damaged ext4 disk)
@@ -248,9 +247,11 @@ fi
 echo "=== Setup Swap File ==="
 if [ ! -f "$DATA_DIR/swapfile" ]; then
   echo "Creating 2GB swap file..."
-  fallocate -l 2G "$DATA_DIR/swapfile"
-  chmod 600 "$DATA_DIR/swapfile"
-  mkswap "$DATA_DIR/swapfile"
+  rm -f "$DATA_DIR/swapfile.tmp"
+  fallocate -l 2G "$DATA_DIR/swapfile.tmp"
+  chmod 600 "$DATA_DIR/swapfile.tmp"
+  mkswap "$DATA_DIR/swapfile.tmp"
+  mv "$DATA_DIR/swapfile.tmp" "$DATA_DIR/swapfile"
 fi
 
 if ! grep -q "$DATA_DIR/swapfile" /proc/swaps; then
@@ -362,13 +363,16 @@ services:
 
   cloudflared:
     image: $${CLOUDFLARED_IMAGE}
-    # "no": on a standby-pool restart dockerd re-runs on-failure containers
-    # killed at VM stop, before startup_cos.sh mounts the data disk. Without
-    # the tunnel that window is not reachable from outside.
-    restart: "no"
+    # on-failure: /healthz excludes cloudflared (a Cloudflare outage must not
+    # trigger a VM recreate), so Docker itself must restart cloudflared after
+    # a crash or OOM. startup_cos.sh stops pre-existing containers before
+    # mounting the data disk on standby-pool boots.
+    restart: on-failure
     labels:
       container_name: "cloudflared"
-    command: tunnel --no-autoupdate --protocol http2 --metrics 0.0.0.0:2000 run --token $${CF_TOKEN}
+    environment:
+      TUNNEL_TOKEN: $${CF_TOKEN}
+    command: tunnel --no-autoupdate --protocol http2 --metrics 0.0.0.0:2000 run
     ports:
       - "127.0.0.1:2000:2000"
     depends_on:
@@ -422,6 +426,11 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 COPY healthz_server.py .
 
+RUN useradd -r -u 10001 -s /sbin/nologin appuser \
+    && chown -R appuser:appuser /opt
+
+USER 10001
+
 EXPOSE 8080
 
 CMD ["python3", "healthz_server.py"]
@@ -455,6 +464,8 @@ import json
 import os
 import socket
 import socketserver
+import sys
+import threading
 import time
 import urllib.request
 import urllib.error
@@ -463,6 +474,7 @@ import psycopg2
 
 # Configuration from environment
 BOOTSTRAP_WINDOW_SECONDS = int(os.environ.get("BOOTSTRAP_WINDOW_SECONDS", "1800"))
+CACHE_TTL_SECONDS = float(os.environ.get("HEALTHZ_CACHE_TTL_SECONDS", "3.0"))
 POSTGRES_HOST = os.environ.get("POSTGRES_HOST", "postgres")
 POSTGRES_PORT = int(os.environ.get("POSTGRES_PORT", "5432"))
 POSTGRES_USER = os.environ.get("POSTGRES_USER", "n8n")
@@ -472,6 +484,9 @@ N8N_URL = os.environ.get("N8N_URL", "http://n8n:5678/healthz")
 CLOUDFLARED_METRICS_URL = os.environ.get("CLOUDFLARED_METRICS_URL", "http://cloudflared:2000/ready")
 
 PORT = int(os.environ.get("HEALTHZ_PORT", "8080"))
+
+_CACHE_LOCK = threading.Lock()
+_CHECK_CACHE: dict[bool, tuple[float, bool, list[dict]]] = {}
 
 
 
@@ -510,6 +525,7 @@ def check_postgres() -> dict:
             password=POSTGRES_PASSWORD,
             dbname=POSTGRES_DB,
             connect_timeout=3,
+            options="-c statement_timeout=3000",
         )
 
         try:
@@ -530,25 +546,28 @@ def check_postgres() -> dict:
         }
 
     except Exception as e:
+        print(f"healthz postgres check failed: {e}", file=sys.stderr, flush=True)
         return {
             "ok": False,
             "check": "postgres",
-            "error": str(e),
+            "error": "postgres unavailable",
         }
 
 def check_n8n() -> dict:
-    """Check n8n /healthz responds with HTTP 200 in < 2s."""
+    """Check n8n /healthz responds with HTTP 200."""
     start = time.time()
     try:
         req = urllib.request.Request(N8N_URL, method="GET")
-        with urllib.request.urlopen(req, timeout=2) as resp:
+        with urllib.request.urlopen(req, timeout=4) as resp:
+            status = resp.status
             resp.read()
             elapsed = time.time() - start
-            if elapsed > 2.0:
-                return {"ok": False, "check": "n8n", "error": f"too slow: {elapsed:.2f}s"}
-            return {"ok": True, "check": "n8n", "latency_ms": int(elapsed * 1000)}
+            if status == 200:
+                return {"ok": True, "check": "n8n", "latency_ms": int(elapsed * 1000)}
+            return {"ok": False, "check": "n8n", "error": f"HTTP {status}"}
     except Exception as e:
-        return {"ok": False, "check": "n8n", "error": str(e)}
+        print(f"healthz n8n check failed: {e}", file=sys.stderr, flush=True)
+        return {"ok": False, "check": "n8n", "error": "n8n unavailable"}
 
 
 def check_cloudflared() -> dict:
@@ -563,23 +582,33 @@ def check_cloudflared() -> dict:
                 return {"ok": True, "check": "cloudflared", "latency_ms": int(elapsed * 1000)}
             return {"ok": False, "check": "cloudflared", "error": f"HTTP {status}"}
     except Exception as e:
-        return {"ok": False, "check": "cloudflared", "error": str(e)}
+        print(f"healthz cloudflared check failed: {e}", file=sys.stderr, flush=True)
+        return {"ok": False, "check": "cloudflared", "error": "cloudflared unavailable"}
 
 
 def run_deep_checks(include_tunnel: bool = True) -> tuple[bool, list[dict]]:
-    """Run deep checks. Returns (all_ok, results)."""
-    results = [
-        check_postgres(),
-        check_n8n(),
-    ]
-    if include_tunnel:
-        results.append(check_cloudflared())
-    all_ok = all(r["ok"] for r in results)
-    return all_ok, results
+    """Run deep checks with short single-flight caching. Returns (all_ok, results)."""
+    with _CACHE_LOCK:
+        now = time.monotonic()
+        cached = _CHECK_CACHE.get(include_tunnel)
+        if cached is not None and CACHE_TTL_SECONDS > 0 and (now - cached[0]) < CACHE_TTL_SECONDS:
+            return cached[1], cached[2]
+
+        results = [
+            check_postgres(),
+            check_n8n(),
+        ]
+        if include_tunnel:
+            results.append(check_cloudflared())
+        all_ok = all(r["ok"] for r in results)
+        _CHECK_CACHE[include_tunnel] = (time.monotonic(), all_ok, results)
+        return all_ok, results
 
 
 class HealthHandler(http.server.BaseHTTPRequestHandler):
     """HTTP request handler for health endpoints."""
+
+    timeout = 10
 
     def log_message(self, format, *args):
         """Suppress default access logging to reduce noise."""
@@ -689,29 +718,32 @@ pull_image() {
   done
   if [ -n "$fallback" ] && [ "$fallback" != "$primary" ]; then
     echo "⚠️ AR pull failed for $name → fallback to $fallback"
-    if retry timeout "$timeout_sec" docker pull "$fallback"; then
-      PULLED_IMAGE="$fallback"
-      return 0
-    fi
+    for attempt in 1 2 3; do
+      if timeout "$timeout_sec" docker pull "$fallback"; then
+        PULLED_IMAGE="$fallback"
+        return 0
+      else
+        rc=$?
+      fi
+      [ "$rc" -eq 124 ] && break
+      [ "$attempt" -lt 3 ] && sleep 5
+    done
   fi
   return 1
 }
 
 pull_image "postgres" "${postgres_ar_image}" "${postgres_image}" 600 || {
-  echo "❌ Docker pull failed for postgres"
-  exit 1
+  startup_failed "Docker pull failed for postgres"
 }
 POSTGRES_TARGET="$PULLED_IMAGE"
 
 pull_image "cloudflared" "${cloudflared_ar_image}" "${cloudflared_image}" 600 || {
-  echo "❌ Docker pull failed for cloudflared"
-  exit 1
+  startup_failed "Docker pull failed for cloudflared"
 }
 CF_TARGET="$PULLED_IMAGE"
 
 pull_image "n8n" "${n8n_ar_image}" "${n8n_image}" 1800 || {
-  echo "❌ Docker pull failed for n8n"
-  exit 1
+  startup_failed "Docker pull failed for n8n"
 }
 N8N_TARGET="$PULLED_IMAGE"
 
@@ -726,10 +758,21 @@ fi
 # 9.5 Write environment file
 # ==========================================
 log_step "Write .env"
-cat <<EOF > "$COMPOSE_DIR/.env"
-CF_TOKEN=$CF_TOKEN
-N8N_KEY=$N8N_KEY
-DB_PASSWORD=$DB_PASSWORD
+# Escape backslashes, double-quotes, and '$' so Docker Compose V2 dotenv
+# parsing never interpolates or corrupts rotated secrets.
+dotenv_quote() {
+  local v="$1"
+  v="$${v//\\/\\\\}"
+  v="$${v//\"/\\\"}"
+  v="$${v//\$/\\\$}"
+  printf '"%s"' "$v"
+}
+(
+  umask 077
+  cat <<EOF > "$COMPOSE_DIR/.env"
+CF_TOKEN=$(dotenv_quote "$CF_TOKEN")
+N8N_KEY=$(dotenv_quote "$N8N_KEY")
+DB_PASSWORD=$(dotenv_quote "$DB_PASSWORD")
 DB_NAME=${db_name}
 DB_USER=${db_user}
 N8N_IMAGE=$N8N_TARGET
@@ -739,6 +782,7 @@ HEALTHZ_SIDECAR_IMAGE=$SIDECAR_TARGET
 DATA_DIR=$DATA_DIR
 N8N_PUBLIC_HOST=${n8n_public_host}
 EOF
+)
 chmod 600 "$COMPOSE_DIR/.env"
 
 # ==========================================
@@ -746,9 +790,8 @@ chmod 600 "$COMPOSE_DIR/.env"
 # ==========================================
 log_step "Starting Postgres"
 $COMPOSE_CMD up -d postgres || {
-  echo "❌ $COMPOSE_CMD up postgres failed"
   $COMPOSE_CMD logs --no-log-prefix -n 50 postgres 2>/dev/null || docker logs --tail 50 n8n-postgres-1 2>/dev/null || true
-  exit 1
+  startup_failed "$COMPOSE_CMD up postgres failed"
 }
 
 echo "=== Waiting for Postgres ==="
@@ -766,9 +809,8 @@ for i in {1..60}; do
 done
 
 if [ "$READY" != "true" ]; then
-  echo "❌ Postgres not ready"
   $COMPOSE_CMD logs --no-log-prefix -n 50 postgres 2>/dev/null || docker logs --tail 50 n8n-postgres-1 2>/dev/null || true
-  exit 1
+  startup_failed "Postgres not ready after 120s"
 fi
 
 # Sync DB role password from container env so secret rotation takes effect on existing data dirs.
@@ -785,52 +827,15 @@ echo "✅ Postgres password synced with Secret Manager"
 
 log_step "Starting Application Containers"
 $COMPOSE_CMD up -d n8n cloudflared healthz-sidecar || {
-  echo "❌ $COMPOSE_CMD up apps failed"
   $COMPOSE_CMD logs --no-log-prefix -n 100 2>/dev/null || docker logs --tail 100 n8n-n8n-1 2>/dev/null || true
-  exit 1
+  startup_failed "$COMPOSE_CMD up apps failed"
 }
 
 # ==========================================
-# 11. Verify startup
+# 11. Setup Automated Backup System (Daily)
 # ==========================================
-log_step "Verifying startup"
-HEALTHY=false
-for i in {1..60}; do
-  n8n_ok=false
-  cf_ok=false
-
-  if curl -sf http://127.0.0.1:5678/healthz >/dev/null 2>&1; then
-    n8n_ok=true
-  fi
-
-  if curl -fsS http://127.0.0.1:2000/ready >/dev/null 2>&1; then
-    cf_ok=true
-  fi
-
-  if [ "$n8n_ok" = true ] && [ "$cf_ok" = true ]; then
-    echo "✅ n8n + cloudflared are up and healthy"
-    HEALTHY=true
-    break
-  fi
-
-  echo "⏳ Waiting ($i/60)..."
-  sleep 10
-done
-
-if [ "$HEALTHY" = true ]; then
-  echo "=== COS Startup complete ==="
-  $COMPOSE_CMD ps
-  # Standby pool keeps this boot disk (20 GB) for weeks: drop images no
-  # container uses (old n8n versions after deploys), keep the running ones.
-  docker image prune -af >/dev/null 2>&1 || echo "⚠️ docker image prune failed"
-else
-  $COMPOSE_CMD logs --no-log-prefix -n 100 2>/dev/null || true
-  startup_failed "n8n stack not healthy after startup"
-fi
-
-# ==========================================
-# 12. Setup Automated Backup System (Daily)
-# ==========================================
+# Installed before the startup verification loop so a temporary Cloudflare
+# outage during boot never leaves a surviving VM without backups or monitoring.
 echo "=== Setting up automated backups ==="
 
 cat <<'BACKUPSCRIPT' > "/var/lib/docker/compose/n8n/n8n-backup.sh"
@@ -856,7 +861,7 @@ fail() {
 }
 
 md() {
-  curl -sf --retry 3 -H "Metadata-Flavor: Google" "$${MD}/$1"
+  curl -sf --max-time 10 --retry 3 -H "Metadata-Flavor: Google" "$${MD}/$1"
 }
 
 # A fresh token per call: one fetched at the start can expire mid-run.
@@ -891,8 +896,8 @@ upload() { # file, object name
 
 log_result() { # severity, text
   local text
-  text=$(printf '%s' "$2" | tr -d '"\\')
-  curl -s -o /dev/null --retry 3 --max-time 30 -X POST \
+  text=$(printf '%s' "$2" | tr -d '"\\\r\n')
+  curl -sf -o /dev/null --retry 3 --retry-all-errors --max-time 30 -X POST \
     -H "Authorization: Bearer $(token)" \
     -H "Content-Type: application/json" \
     -d "{\"entries\":[{\"logName\":\"projects/$(md project/project-id)/logs/n8n_backup\",\"resource\":{\"type\":\"gce_instance\",\"labels\":{\"instance_id\":\"$(md instance/id)\",\"zone\":\"$(md instance/zone | sed 's#.*/##')\"}},\"severity\":\"$1\",\"textPayload\":\"$${text}\"}]}" \
@@ -947,12 +952,15 @@ BACKUPSCRIPT
 
 chmod +x "/var/lib/docker/compose/n8n/n8n-backup.sh"
 
-# Write systemd service and timer files for Backups
+# Write systemd service and timer files for Backups.
+# After=cloud-final.service ensures a Persistent=true catch-up run on a
+# standby-pool boot waits until startup_cos.sh mounts the disk and starts
+# postgres/n8n.
 cat <<'EOF' > "/etc/systemd/system/n8n-backup.service"
 [Unit]
 Description=n8n Postgres + workflows backup to GCS
 Requires=docker.service
-After=docker.service
+After=docker.service cloud-final.service
 
 [Service]
 Type=oneshot
@@ -975,7 +983,7 @@ WantedBy=timers.target
 EOF
 
 # ==========================================
-# 13. Setup Automated RAM/Swap Monitor (60s)
+# 12. Setup Automated RAM/Swap Monitor (60s)
 # ==========================================
 echo "=== Setting up automated memory monitoring ==="
 
@@ -985,7 +993,7 @@ set -e
 set -o pipefail
 
 # 1. Fetch metadata needed for API
-TOKEN_RESPONSE=$(curl -sf -H "Metadata-Flavor: Google" "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token" || echo "")
+TOKEN_RESPONSE=$(curl -sf --max-time 10 -H "Metadata-Flavor: Google" "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token" || echo "")
 ACCESS_TOKEN=$(echo "$${TOKEN_RESPONSE}" | sed -n 's/.*"access_token":"\([^"]*\)".*/\1/p')
 
 if [ -z "$${ACCESS_TOKEN}" ]; then
@@ -993,11 +1001,11 @@ if [ -z "$${ACCESS_TOKEN}" ]; then
   exit 1
 fi
 
-PROJECT_ID=$(curl -sf -H "Metadata-Flavor: Google" "http://metadata.google.internal/computeMetadata/v1/project/project-id" || echo "")
-INSTANCE_ID=$(curl -sf -H "Metadata-Flavor: Google" "http://metadata.google.internal/computeMetadata/v1/instance/id" || echo "")
-INSTANCE_NAME=$(curl -sf -H "Metadata-Flavor: Google" "http://metadata.google.internal/computeMetadata/v1/instance/name" || echo "")
-ZONE_FULL=$(curl -sf -H "Metadata-Flavor: Google" "http://metadata.google.internal/computeMetadata/v1/instance/zone" || echo "")
-ZONE=$(echo "$${ZONE_FULL}" | awk -F/ '{print $$NF}')
+PROJECT_ID=$(curl -sf --max-time 10 -H "Metadata-Flavor: Google" "http://metadata.google.internal/computeMetadata/v1/project/project-id" || echo "")
+INSTANCE_ID=$(curl -sf --max-time 10 -H "Metadata-Flavor: Google" "http://metadata.google.internal/computeMetadata/v1/instance/id" || echo "")
+INSTANCE_NAME=$(curl -sf --max-time 10 -H "Metadata-Flavor: Google" "http://metadata.google.internal/computeMetadata/v1/instance/name" || echo "")
+ZONE_FULL=$(curl -sf --max-time 10 -H "Metadata-Flavor: Google" "http://metadata.google.internal/computeMetadata/v1/instance/zone" || echo "")
+ZONE=$(echo "$${ZONE_FULL}" | awk -F/ '{print $NF}')
 
 if [ -z "$${PROJECT_ID}" ] || [ -z "$${INSTANCE_ID}" ] || [ -z "$${ZONE}" ]; then
   echo "❌ Error: Failed to fetch VM metadata." >&2
@@ -1005,12 +1013,12 @@ if [ -z "$${PROJECT_ID}" ] || [ -z "$${INSTANCE_ID}" ] || [ -z "$${ZONE}" ]; the
 fi
 
 # 2. Calculate RAM and Swap utilization from /proc/meminfo
-MEM_TOTAL=$(grep MemTotal /proc/meminfo | awk '{print $$2}')
-MEM_AVAIL=$(grep MemAvailable /proc/meminfo | awk '{print $$2}')
+MEM_TOTAL=$(grep MemTotal /proc/meminfo | awk '{print $2}')
+MEM_AVAIL=$(grep MemAvailable /proc/meminfo | awk '{print $2}')
 RAM_UTIL=$(echo | awk "{print (1 - $${MEM_AVAIL}/$${MEM_TOTAL}) * 100}")
 
-SWAP_TOTAL=$(grep SwapTotal /proc/meminfo | awk '{print $$2}')
-SWAP_FREE=$(grep SwapFree /proc/meminfo | awk '{print $$2}')
+SWAP_TOTAL=$(grep SwapTotal /proc/meminfo | awk '{print $2}')
+SWAP_FREE=$(grep SwapFree /proc/meminfo | awk '{print $2}')
 if [ "$${SWAP_TOTAL}" -gt 0 ]; then
   SWAP_UTIL=$(echo | awk "{print (1 - $${SWAP_FREE}/$${SWAP_TOTAL}) * 100}")
 else
@@ -1081,14 +1089,14 @@ EOF
 
 # 4. Post to Stackdriver Monitoring API
 MONITOR_URL="https://monitoring.googleapis.com/v3/projects/$${PROJECT_ID}/timeSeries"
-HTTP_CODE=$(curl -s -o /dev/null -w "%%{http_code}" \
+HTTP_CODE=$(curl -s -o /dev/null -w "%%{http_code}" --max-time 30 \
   -X POST \
   -d @/tmp/monitor-payload.json \
   -H "Authorization: Bearer $${ACCESS_TOKEN}" \
   -H "Content-Type: application/json" \
-  "$${MONITOR_URL}")
+  "$${MONITOR_URL}") || HTTP_CODE="000"
 
-if [ "$${HTTP_CODE}" -ne 200 ]; then
+if [ "$${HTTP_CODE}" != "200" ]; then
   echo "❌ Error: Failed to report metrics, HTTP code $${HTTP_CODE}" >&2
   cat /tmp/monitor-payload.json
   rm -f /tmp/monitor-payload.json
@@ -1130,6 +1138,44 @@ echo "=== Enabling and starting systemd timers ==="
 systemctl daemon-reload
 systemctl enable --now n8n-backup.timer
 systemctl enable --now n8n-monitor.timer
+
+# ==========================================
+# 13. Verify startup
+# ==========================================
+log_step "Verifying startup"
+HEALTHY=false
+for i in {1..60}; do
+  n8n_ok=false
+  cf_ok=false
+
+  if curl -sf http://127.0.0.1:5678/healthz >/dev/null 2>&1; then
+    n8n_ok=true
+  fi
+
+  if curl -fsS http://127.0.0.1:2000/ready >/dev/null 2>&1; then
+    cf_ok=true
+  fi
+
+  if [ "$n8n_ok" = true ] && [ "$cf_ok" = true ]; then
+    echo "✅ n8n + cloudflared are up and healthy"
+    HEALTHY=true
+    break
+  fi
+
+  echo "⏳ Waiting ($i/60)..."
+  sleep 10
+done
+
+if [ "$HEALTHY" = true ]; then
+  echo "=== COS Startup complete ==="
+  $COMPOSE_CMD ps
+  # Standby pool keeps this boot disk (20 GB) for weeks: drop images no
+  # container uses (old n8n versions after deploys), keep the running ones.
+  docker image prune -af >/dev/null 2>&1 || echo "⚠️ docker image prune failed"
+else
+  $COMPOSE_CMD logs --no-log-prefix -n 100 2>/dev/null || true
+  startup_failed "n8n stack not healthy after startup"
+fi
 
 echo "=== ALL DONE ==="
 exit 0

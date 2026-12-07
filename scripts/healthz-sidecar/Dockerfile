@@ -7,6 +7,11 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 COPY healthz_server.py .
 
+RUN useradd -r -u 10001 -s /sbin/nologin appuser \
+    && chown -R appuser:appuser /opt
+
+USER 10001
+
 EXPOSE 8080
 
 CMD ["python3", "healthz_server.py"]

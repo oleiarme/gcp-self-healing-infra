@@ -15,6 +15,7 @@ Requirements: 3.1–3.7, 4.3
 from __future__ import annotations
 
 import logging
+import threading
 import time
 from typing import Optional
 
@@ -29,11 +30,15 @@ except ImportError:
 
 logger = logging.getLogger(__name__)
 
-# MarkdownV2 special characters that must be escaped
-_MARKDOWN_V2_SPECIAL = r"_*[]()~`>#+-=|{}.!"
+# MarkdownV2 special characters that must be escaped (including backslash itself)
+_MARKDOWN_V2_SPECIAL = r"\_*[]()~`>#+-=|{}.!"
 
 # Bot API sendMessage limit on text length.
 _TELEGRAM_MAX_CHARS = 4096
+
+# Thread-local last HTTP status from _send_telegram_message so notify_telegram
+# only falls back to plain text on HTTP 400 (parse error), not 5xx/timeouts.
+_LAST_STATUS = threading.local()
 
 
 def _escape_markdown_v2(text: str) -> str:
@@ -88,25 +93,35 @@ def _send_telegram_message(
 
     max_retries = 3
     last_error: Optional[str] = None
+    _LAST_STATUS.code = None
 
     with httpx.Client() as client:
         for attempt in range(1, max_retries + 1):
             try:
                 response = client.post(url, json=payload, timeout=30.0)
                 response.raise_for_status()
+                _LAST_STATUS.code = response.status_code
                 return response.json()
             except httpx.HTTPStatusError as exc:
-                last_error = f"HTTP {exc.response.status_code}: {exc}"
+                status_code = exc.response.status_code
+                _LAST_STATUS.code = status_code
+                last_error = f"HTTP {status_code}: {exc}"
+                # Permanent client errors (400 bad MarkdownV2, 401/403 auth,
+                # 404 bad chat) will not succeed on retry; only retry 429 & 5xx.
+                if 400 <= status_code < 500 and status_code != 429:
+                    break
                 if attempt < max_retries:
                     backoff = 2 ** (attempt - 1)  # 1, 2, 4
                     time.sleep(backoff)
                 # Continue to next attempt or fall through
             except httpx.TimeoutException as exc:
                 # Network timeouts do NOT trigger retry
+                _LAST_STATUS.code = 0
                 last_error = f"Timeout: {exc}"
                 break
             except Exception as exc:
                 # JSON parse errors and other exceptions do NOT trigger retry
+                _LAST_STATUS.code = 0
                 last_error = f"Error: {exc}"
                 break
 
@@ -160,10 +175,10 @@ def notify_telegram(
     resource_str = incident.resource.get("vm", incident.resource.get("public_host", "unknown"))
 
     # Section 1: What happened
-    # incident.id goes inside backticks (inline code) — no escaping needed there
+    # incident.id goes inside backticks (inline code) — escape ` and \ only.
     section_alert = (
         f"🚨 *Incident*\n"
-        f"ID: `{incident.id}`\n"
+        f"ID: `{_escape_code(incident.id)}`\n"
         f"Kind: {_escape_markdown_v2(incident.kind)}\n"
         f"Severity: {_escape_markdown_v2(incident.severity)}\n"
         f"Resource: {_escape_markdown_v2(resource_str)}"
@@ -185,12 +200,20 @@ def notify_telegram(
     # Combine
     text = f"{section_alert}\n\n{section_diagnosis}\n\n{section_fix}"
 
-    result = _send_telegram_message(text, incident_id=incident.id)
-    if result is not None:
-        return result
+    if len(text) <= _TELEGRAM_MAX_CHARS:
+        _LAST_STATUS.code = None
+        result = _send_telegram_message(text, incident_id=incident.id)
+        if result is not None:
+            return result
+        # Only fall back to plain text on HTTP 400 (MarkdownV2 parse error) or
+        # when status is unknown (mocked _send_telegram_message). On 5xx/429/
+        # timeout, retrying plain text only doubles latency against a down API.
+        last_code = getattr(_LAST_STATUS, "code", None)
+        if last_code is not None and last_code != 400:
+            return None
 
-    # MarkdownV2 rejected (HTTP 400 "can't parse entities") or send failed:
-    # retry once as plain text, which Telegram cannot fail to parse.
+    # MarkdownV2 rejected (HTTP 400 "can't parse entities"), oversized, or
+    # failed: retry once as truncated plain text.
     plain = (
         f"🚨 Incident\nID: {incident.id}\nKind: {incident.kind}\n"
         f"Severity: {incident.severity}\nResource: {resource_str}\n\n"
@@ -228,20 +251,24 @@ def notify_telegram_brief(
     if reason == "live_migration":
         text = (
             f"🔄 *Подавлено: live migration*\n"
-            f"ID: `{incident.id}`\n"
+            f"ID: `{_escape_code(incident.id)}`\n"
             f"Kind: {_escape_markdown_v2(incident.kind)}"
         )
     elif reason == "bootstrap_grace":
-        age_str = f", vm\\_age\\={vm_age}s" if vm_age is not None else ""
+        age_str = (
+            f", vm\\_age\\={_escape_markdown_v2(str(max(0, vm_age)))}s"
+            if vm_age is not None
+            else ""
+        )
         text = (
             f"🛠 *Подавлено: bootstrap grace*\n"
-            f"ID: `{incident.id}`\n"
+            f"ID: `{_escape_code(incident.id)}`\n"
             f"Kind: {_escape_markdown_v2(incident.kind)}{age_str}"
         )
     else:
         text = (
             f"🔄 *Подавлено: {_escape_markdown_v2(reason)}*\n"
-            f"ID: `{incident.id}`\n"
+            f"ID: `{_escape_code(incident.id)}`\n"
             f"Kind: {_escape_markdown_v2(incident.kind)}"
         )
 
@@ -268,8 +295,8 @@ def notify_telegram_correlation_update(
 
     text = (
         f"⚠️ *Severity escalation*\n"
-        f"Correlation: `{correlation_id}`\n"
-        f"Incident: `{incident.id}`\n"
+        f"Correlation: `{_escape_code(correlation_id)}`\n"
+        f"Incident: `{_escape_code(incident.id)}`\n"
         f"Kind: {_escape_markdown_v2(incident.kind)}\n"
         f"New severity: {_escape_markdown_v2(incident.severity)}"
     )

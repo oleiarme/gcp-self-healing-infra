@@ -40,16 +40,35 @@ SECRET_PATTERNS: list[tuple[re.Pattern[str], str]] = [
         "[REDACTED_JWT]",
     ),
     # Postgres/PostgreSQL URL: postgres(ql)://user:pass@host/db
+    # Match greedily within the authority (no whitespace or '/') up to the last
+    # '@' so passwords containing '@' are fully redacted and unrelated emails
+    # later on the same line are not swallowed.
     (
         re.compile(
-            r"(postgres(?:ql)?://)([^@]+)(@)"
+            r"(postgres(?:ql)?://)([^\s/]+)(@)",
+            re.IGNORECASE,
         ),
         r"\1[REDACTED_CREDS]\3",
     ),
-    # password=... (with optional quotes)
+    # JSON "password": "..."
+    (
+        re.compile(
+            r'("password"\s*:\s*)"[^"]*"',
+            re.IGNORECASE,
+        ),
+        r'\1"[REDACTED]"',
+    ),
+    # password=... (double-quoted, single-quoted, or unquoted)
     (
         re.compile(
             r'(password\s*=\s*)"[^"]*"',
+            re.IGNORECASE,
+        ),
+        r"\1[REDACTED]",
+    ),
+    (
+        re.compile(
+            r"(password\s*=\s*)'[^']*'",
             re.IGNORECASE,
         ),
         r"\1[REDACTED]",

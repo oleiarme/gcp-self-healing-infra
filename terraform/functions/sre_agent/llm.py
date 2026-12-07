@@ -143,7 +143,6 @@ def _call_gemini(
         response.raise_for_status()
 
     data = response.json()
-    text = data["candidates"][0]["content"]["parts"][0]["text"]
     usage_metadata = data.get("usageMetadata", {})
     usage = {
         "input": usage_metadata.get("promptTokenCount", 0),
@@ -151,6 +150,9 @@ def _call_gemini(
         "output": usage_metadata.get("candidatesTokenCount", 0)
         + usage_metadata.get("thoughtsTokenCount", 0),
     }
+    candidates = data.get("candidates") or []
+    parts = (candidates[0].get("content") or {}).get("parts") or [] if candidates else []
+    text = parts[0].get("text", "") if parts and isinstance(parts[0], dict) else ""
     return text, usage
 
 
@@ -328,27 +330,65 @@ def analyze_with_llm(
     )
     elapsed = time.monotonic() - start_time
 
-    # Client-side validation step (a): parse JSON
-    parsed = json.loads(response_text)
-
-    # Estimate cost
+    # Estimate cost immediately: once the adapter returned HTTP 200, tokens
+    # are already billed even if JSON parsing or Pydantic validation fails.
     cost = _estimate_cost(usage, model)
 
-    # Client-side validation step (b): validate with Pydantic
-    # Use .get() to let Pydantic raise ValidationError for missing required fields
-    # rather than KeyError from dict access.
-    diagnosis = Diagnosis(
-        hypothesis=parsed.get("hypothesis"),  # type: ignore[arg-type]
-        evidence_refs=parsed.get("evidence_refs", []),
-        confidence=parsed.get("confidence"),  # type: ignore[arg-type]
-        suggested_fix=parsed.get("suggested_fix"),  # type: ignore[arg-type]
-        suggested_command=parsed.get("suggested_command"),
-        model=model,
-        tokens_in=usage["input"],
-        tokens_out=usage["output"],
-        cost_usd=cost,
-        created_at=datetime.now(tz=timezone.utc),
-    )
+    # Strip optional ```json ... ``` markdown fences (e.g. Claude responses).
+    cleaned_text = response_text.strip()
+    if cleaned_text.startswith("```"):
+        lines = cleaned_text.splitlines()
+        if lines and lines[0].startswith("```"):
+            lines = lines[1:]
+        if lines and lines[-1].strip() == "```":
+            lines = lines[:-1]
+        cleaned_text = "\n".join(lines).strip()
+
+    try:
+        # Client-side validation step (a): parse JSON
+        parsed = json.loads(cleaned_text)
+        if not isinstance(parsed, dict):
+            raise ValueError(f"Expected JSON object from LLM, got {type(parsed).__name__}")
+
+        # Client-side validation step (b): validate with Pydantic
+        # Use .get() to let Pydantic raise ValidationError for missing required fields
+        # rather than KeyError from dict access.
+        diagnosis = Diagnosis(
+            hypothesis=parsed.get("hypothesis"),  # type: ignore[arg-type]
+            evidence_refs=parsed.get("evidence_refs", []),
+            confidence=parsed.get("confidence"),  # type: ignore[arg-type]
+            suggested_fix=parsed.get("suggested_fix"),  # type: ignore[arg-type]
+            suggested_command=parsed.get("suggested_command"),
+            model=model,
+            tokens_in=usage["input"],
+            tokens_out=usage["output"],
+            cost_usd=cost,
+            created_at=datetime.now(tz=timezone.utc),
+        )
+    except Exception as exc:
+        logger.info(
+            "LLM call completed with parse error",
+            extra={
+                "event": "llm_call",
+                "provider": provider,
+                "model": model,
+                "tokens_in": usage["input"],
+                "tokens_out": usage["output"],
+                "tokens_total": usage["input"] + usage["output"],
+                "cost_usd": cost,
+                "latency_seconds": round(elapsed, 3),
+                "status": "parse_error",
+            },
+        )
+        # Attach billed usage so main.py can still persist cost and enforce
+        # daily caps while keeping the original exception type.
+        try:
+            setattr(exc, "llm_usage", usage)
+            setattr(exc, "llm_cost_usd", cost)
+            setattr(exc, "llm_model", model)
+        except Exception:
+            pass
+        raise
 
     # Structured log: event=llm_call (Req 4.6, 13.6)
     logger.info(

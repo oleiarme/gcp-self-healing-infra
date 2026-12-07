@@ -196,11 +196,18 @@ def today_llm_diagnoses() -> int:
             .where(filter=FieldFilter("created_at", ">=", day_start))
             .where(filter=FieldFilter("created_at", "<", day_end))
         )
-        return sum(
-            1
-            for doc in query.stream()
-            if not str(doc.to_dict().get("model", "")).startswith("rule-based")
-        )
+        def _counts_as_llm(data: dict) -> bool:
+            if not str(data.get("model", "")).startswith("rule-based"):
+                return True
+            # Failed-parse LLM calls fall back to rule-based-v1 but still record
+            # their billed tokens/cost so daily caps cannot be bypassed.
+            return (
+                (data.get("cost_usd", 0.0) or 0.0) > 0
+                or (data.get("tokens_in", 0) or 0) > 0
+                or (data.get("tokens_out", 0) or 0) > 0
+            )
+
+        return sum(1 for doc in query.stream() if _counts_as_llm(doc.to_dict()))
 
     except Exception as exc:
         log.warning(
@@ -302,6 +309,12 @@ _KIND_PRIORITY: dict[str, int] = {
 }
 
 
+_SEVERITY_RANK: dict[str, int] = {
+    "warning": 1,
+    "critical": 2,
+}
+
+
 def _kind_priority(kind: str) -> int:
     """Return numeric priority for incident kind. Unknown kinds get 0."""
     return _KIND_PRIORITY.get(kind, 0)
@@ -371,19 +384,26 @@ def find_or_create_incident_window(
             .where(filter=FieldFilter("opened_at", "<=", now))
         )
 
-        # Find a matching window within correlation time bounds
-        matched_window = None
-        for doc in query.stream():
-            window_data = doc.to_dict()
-            window_opened_at = window_data["opened_at"]
-            window_last_signal = window_data["last_signal_at"]
-            window_primary_kind = window_data["primary_kind"]
+        # Materialize windows so we can check ownership across ALL open windows
+        # before matching by time gap (prevents a redelivered owner of a newer
+        # window from being swallowed into an older window).
+        open_windows: list[tuple[str, dict]] = [
+            (doc.id, doc.to_dict()) for doc in query.stream()
+        ]
 
+        for doc_id, window_data in open_windows:
             # Redelivery of the incident that opened this window (its first
             # attempt failed to notify): it owns the window, not a co-signal.
             incident_ids = window_data.get("incident_ids") or []
             if incident_ids and incident_ids[0] == incident.id:
-                return (doc.id, False)
+                return (doc_id, False)
+
+        # Find a matching window within correlation time bounds
+        matched_window = None
+        for doc_id, window_data in open_windows:
+            window_opened_at = window_data["opened_at"]
+            window_last_signal = window_data["last_signal_at"]
+            window_primary_kind = window_data["primary_kind"]
 
             # Check if window is still within max open time (30 min)
             if (now - window_opened_at).total_seconds() > settings.window_max_open_seconds:
@@ -391,17 +411,17 @@ def find_or_create_incident_window(
 
             # Determine correlation window based on kind match
             if incident.kind == window_primary_kind:
-                # Same-kind: last_signal_at + 90s > incident.started_at
+                # Same-kind: |incident.started_at - last_signal_at| <= 90s
                 max_gap = settings.correlation_window_sec
             else:
-                # Cross-kind: last_signal_at + 180s > incident.started_at
+                # Cross-kind: |incident.started_at - last_signal_at| <= 180s
                 max_gap = settings.cross_kind_correlation_window_sec
 
-            # Check if incident falls within the correlation window
-            # Per Req 9.1: last_signal_at + CORRELATION_WINDOW_SEC > incident.started_at
+            # Bound both directions so stale / out-of-order alerts (or _EPOCH
+            # fallbacks) cannot match arbitrarily old windows.
             gap_seconds = (incident.started_at - window_last_signal).total_seconds()
-            if gap_seconds <= max_gap:
-                matched_window = (doc.id, window_data)
+            if abs(gap_seconds) <= max_gap:
+                matched_window = (doc_id, window_data)
                 break
 
         if matched_window is None:
@@ -429,41 +449,54 @@ def find_or_create_incident_window(
 
         # Correlate into existing window via Firestore Transaction
         window_id, window_data = matched_window
-
-        # Determine if severity should be upgraded
-        incoming_priority = _kind_priority(incident.kind)
-        existing_priority = _kind_priority(window_data["primary_kind"])
-
-        update_data: dict = {
-            "last_signal_at": incident.started_at,
-            "co_signals": firestore.ArrayUnion([incident.kind]),
-            "incident_ids": firestore.ArrayUnion([incident.id]),
-        }
-
-        # Highest priority seen so far in this window: the primary kind is
-        # never rewritten, so without max_priority a second pg_fatal in a
-        # cpu window would count as a fresh escalation again.
-        window_max_priority = max(
-            existing_priority, int(window_data.get("max_priority", 0) or 0)
-        )
-        escalated = incoming_priority > window_max_priority
-
-        # Upgrade severity if incoming signal has higher priority
-        if incoming_priority > existing_priority:
-            update_data["severity"] = incident.severity
-        if escalated:
-            update_data["max_priority"] = incoming_priority
-
         doc_ref = db.collection("incident_windows").document(window_id)
+        incoming_priority = _kind_priority(incident.kind)
 
-        # Atomic update via Firestore Transaction (Req 9.1)
+        # Atomic read-modify-write via Firestore Transaction (Req 9.1):
+        # reading doc_ref inside the transaction registers it for optimistic
+        # concurrency control so concurrent co-signals cannot race on
+        # max_priority / escalation or overwrite severity backwards.
         transaction = db.transaction()
 
         @firestore.transactional
         def _update_in_transaction(txn):
-            txn.update(doc_ref, update_data)
+            snap = doc_ref.get(transaction=txn)
+            snap_data = snap.to_dict() if getattr(snap, "exists", False) else None
+            current = snap_data if isinstance(snap_data, dict) else window_data
 
-        _update_in_transaction(transaction)
+            existing_priority = _kind_priority(current["primary_kind"])
+            window_max_priority = max(
+                existing_priority, int(current.get("max_priority", 0) or 0)
+            )
+            did_escalate = incoming_priority > window_max_priority
+
+            current_last = current.get("last_signal_at")
+            new_last = (
+                max(current_last, incident.started_at)
+                if isinstance(current_last, datetime)
+                else incident.started_at
+            )
+
+            update_data: dict = {
+                "last_signal_at": new_last,
+                "co_signals": firestore.ArrayUnion([incident.kind]),
+                "incident_ids": firestore.ArrayUnion([incident.id]),
+            }
+
+            # Severity is monotonic: never downgrade critical -> warning.
+            current_sev_rank = _SEVERITY_RANK.get(str(current.get("severity", "")), 0)
+            incoming_sev_rank = _SEVERITY_RANK.get(incident.severity, 0)
+            if did_escalate:
+                update_data["max_priority"] = incoming_priority
+                if incoming_sev_rank >= current_sev_rank:
+                    update_data["severity"] = incident.severity
+            elif incoming_sev_rank > current_sev_rank:
+                update_data["severity"] = incident.severity
+
+            txn.update(doc_ref, update_data)
+            return did_escalate
+
+        escalated = bool(_update_in_transaction(transaction))
 
         log.info(
             "event=correlated window_id=%s kind=%s resource=%s escalated=%s",
@@ -513,6 +546,7 @@ def persist_diagnosis_skipped(incident: "Incident", reason: str) -> None:
             "started_at": incident.started_at,
             "resource": incident.resource,
             "skipped_at": now,
+            "ttl_expires_at": now + timedelta(days=30),
         }
 
         db.collection("diagnoses_skipped").add(doc_data)

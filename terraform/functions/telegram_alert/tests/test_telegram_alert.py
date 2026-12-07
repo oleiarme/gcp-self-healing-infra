@@ -153,3 +153,57 @@ def test_import_does_not_crash_without_env_vars(monkeypatch):
 
     with pytest.raises(RuntimeError, match="must be set"):
         mod._send_telegram("hello")
+
+
+def test_send_telegram_retries_transient_5xx_and_falls_back_on_400(monkeypatch):
+    mod = _load_module(monkeypatch)
+    attempts = []
+
+    class _FakeResp:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def read(self):
+            return b'{"ok": true}'
+
+    # 503 then 200 succeeds on retry.
+    def flaky_503(req, timeout=10):
+        attempts.append(json.loads(req.data.decode()))
+        if len(attempts) == 1:
+            raise urllib.error.HTTPError(
+                url=req.full_url,
+                code=503,
+                msg="Service Unavailable",
+                hdrs=None,
+                fp=io.BytesIO(b"unavailable"),
+            )
+        return _FakeResp()
+
+    with patch("urllib.request.urlopen", side_effect=flaky_503), patch.object(mod.time, "sleep"):
+        mod._send_telegram("<b>alert</b>")
+    assert len(attempts) == 2
+
+    # HTTP 400 on HTML falls back once to plain text without HTML tags.
+    attempts.clear()
+
+    def html_400_then_plain_200(req, timeout=10):
+        body = json.loads(req.data.decode())
+        attempts.append(body)
+        if body.get("parse_mode") == "HTML":
+            raise urllib.error.HTTPError(
+                url=req.full_url,
+                code=400,
+                msg="Bad Request",
+                hdrs=None,
+                fp=io.BytesIO(b"can't parse entities"),
+            )
+        return _FakeResp()
+
+    with patch("urllib.request.urlopen", side_effect=html_400_then_plain_200), patch.object(mod.time, "sleep"):
+        mod._send_telegram("<b>alert &amp; down</b>")
+    assert len(attempts) == 2
+    assert "parse_mode" not in attempts[1]
+    assert attempts[1]["text"] == "alert & down"
