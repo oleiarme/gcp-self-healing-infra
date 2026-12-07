@@ -15,37 +15,43 @@
 # `@your-org/infra`) rather than a single user wherever possible.
 
 # Default: all changes reviewable by the designated owner.
-*                                                @OWNER
+*                                                @oleiarme
 
 # -------------------------------------------------------------------
 # Hard requirements — must have CODEOWNER review, no self-merge.
 # -------------------------------------------------------------------
 
 # All Terraform: state mutations ship through here.
-/terraform/                                      @OWNER
+/terraform/                                      @oleiarme
 
 # State bucket bootstrap: misconfig here makes state unrecoverable.
-/terraform/bootstrap/                            @OWNER
+/terraform/bootstrap/                            @oleiarme
 
 # Cloud SQL as code: touches the data tier.
-/terraform/cloud_sql.tf                          @OWNER
+/terraform/cloud_sql.tf                          @oleiarme
 
 # CI workflows: a broken workflow masks every other check.
-/.github/workflows/                              @OWNER
+/.github/workflows/                              @oleiarme
 
 # Required-secrets inventory + deploy gate.
-/.github/workflows/deploy.yml                    @OWNER
+/.github/workflows/deploy.yml                    @oleiarme
 
-# Startup script: the VM's entire bootstrap logic lives here.
-/scripts/startup.sh                              @OWNER
+# Startup script, compose stack, and healthz sidecar.
+/scripts/startup_cos.sh                          @oleiarme
+/scripts/docker-compose.cos.yml                  @oleiarme
+/scripts/healthz-sidecar/                        @oleiarme
+/scripts/resolve-image-refs.sh                   @oleiarme
+
+# Cloudflare tunnel route contract.
+/cloudflare/                                     @oleiarme
 
 # Image digest pinning: supply-chain trust anchor.
-/scripts/refresh-digests.sh                      @OWNER
+/scripts/refresh-digests.sh                      @oleiarme
 
 # Incident response playbooks — wrong procedure is worse than no
 # procedure.
-/Runbook.md                                      @OWNER
-/docs/postmortems/                               @OWNER
-/docs/oncall.md                                  @OWNER
-/docs/error-budget-policy.md                     @OWNER
-/docs/drills/                                    @OWNER
+/Runbook.md                                      @oleiarme
+/docs/postmortems/                               @oleiarme
+/docs/oncall.md                                  @oleiarme
+/docs/error-budget-policy.md                     @oleiarme
+/docs/drills/                                    @oleiarme

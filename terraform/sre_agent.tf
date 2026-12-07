@@ -39,15 +39,30 @@ resource "google_project_service" "artifactregistry_api" {
   disable_on_destroy = false
 }
 
+resource "google_project_service" "sre_pubsub" {
+  project            = var.project_id
+  service            = "pubsub.googleapis.com"
+  disable_on_destroy = false
+}
+
+resource "google_project_service" "sre_cloudbuild" {
+  project            = var.project_id
+  service            = "cloudbuild.googleapis.com"
+  disable_on_destroy = false
+}
+
 # ==========================================
 # 11.1 Pub/Sub Topics
 # Requirements: 1.9
 # ==========================================
 
 resource "google_pubsub_topic" "sre_incidents" {
+  # checkov:skip=CKV_GCP_83: Alert payloads contain no sensitive data; CSEK adds key-management overhead with no security benefit
   name                       = "sre-incidents"
   project                    = var.project_id
   message_retention_duration = "86400s" # 1 day retention
+
+  depends_on = [google_project_service.sre_pubsub]
 }
 
 # No dead-letter topic: google_cloudfunctions2_function.event_trigger
@@ -70,6 +85,8 @@ resource "google_pubsub_topic_iam_member" "sre_monitoring_publisher" {
   role    = "roles/pubsub.publisher"
   member  = "serviceAccount:service-${data.google_project.sre_current.number}@gcp-sa-monitoring-notification.iam.gserviceaccount.com"
   project = var.project_id
+
+  depends_on = [google_monitoring_notification_channel.sre_agent_pubsub]
 }
 
 data "google_project" "sre_current" {
@@ -153,7 +170,7 @@ resource "google_secret_manager_secret" "sre_llm_key" {
   secret_id = "sre-agent-llm-key"
   replication {
     user_managed {
-      replicas { location = "us-central1" }
+      replicas { location = var.region }
     }
   }
 }
@@ -161,6 +178,12 @@ resource "google_secret_manager_secret" "sre_llm_key" {
 resource "google_secret_manager_secret_version" "sre_llm_key_v" {
   secret      = google_secret_manager_secret.sre_llm_key.id
   secret_data = var.sre_agent_llm_api_key != "" ? var.sre_agent_llm_api_key : "placeholder"
+
+  # Keys are rotated out-of-band (docs/sre-agent-runbook.md Step 2); do not
+  # overwrite an active key back to "placeholder" on CI deploys.
+  lifecycle {
+    ignore_changes = [secret_data]
+  }
 }
 
 resource "google_secret_manager_secret_iam_member" "sre_agent_llm_key_access" {
@@ -201,8 +224,13 @@ resource "google_storage_bucket" "sre_agent_src" {
     enabled = true
   }
 
+  # Only purge archived (superseded) source zips so the live archive
+  # referenced by the Cloud Function is never deleted after 30 days.
   lifecycle_rule {
-    condition { age = 30 }
+    condition {
+      days_since_noncurrent_time = 30
+      with_state                 = "ARCHIVED"
+    }
     action { type = "Delete" }
   }
 }
@@ -317,7 +345,11 @@ resource "google_cloudfunctions2_function" "sre_agent" {
     google_project_service.eventarc,
     google_project_service.cloudfunctions_v2,
     google_project_service.artifactregistry_api,
+    google_project_service.sre_cloudbuild,
     google_secret_manager_secret_version.sre_llm_key_v,
+    google_secret_manager_secret_iam_member.sre_agent_llm_key_access,
+    google_secret_manager_secret_iam_member.sre_agent_tg_token_access,
+    google_secret_manager_secret_version.telegram_bot_token_v,
   ]
 }
 
@@ -455,7 +487,7 @@ resource "google_monitoring_alert_policy" "sre_vm_memory_high" {
   conditions {
     display_name = "OOM kill event (log-based metric > 0)"
     condition_threshold {
-      filter          = "metric.type=\"logging.googleapis.com/user/n8n/oom_killed\" resource.type=\"gce_instance\""
+      filter          = "metric.type=\"logging.googleapis.com/user/${google_logging_metric.oom_killed.name}\" resource.type=\"gce_instance\""
       comparison      = "COMPARISON_GT"
       threshold_value = 0
       duration        = "0s" # log-based counters are sparse: one point must be enough
@@ -494,7 +526,7 @@ resource "google_monitoring_alert_policy" "sre_postgres_fatal" {
   conditions {
     display_name = "postgres_fatal rate > 0 for 60s"
     condition_threshold {
-      filter          = "metric.type=\"logging.googleapis.com/user/n8n/postgres_fatal\" resource.type=\"gce_instance\""
+      filter          = "metric.type=\"logging.googleapis.com/user/${google_logging_metric.postgres_fatal.name}\" resource.type=\"gce_instance\""
       comparison      = "COMPARISON_GT"
       threshold_value = 0
       duration        = "0s" # log-based counters are sparse: one point must be enough
@@ -533,7 +565,7 @@ resource "google_monitoring_alert_policy" "sre_n8n_error_spike" {
   conditions {
     display_name = "n8n_error rate > 5/min for 60s"
     condition_threshold {
-      filter          = "metric.type=\"logging.googleapis.com/user/n8n/n8n_error\" resource.type=\"gce_instance\""
+      filter          = "metric.type=\"logging.googleapis.com/user/${google_logging_metric.n8n_error.name}\" resource.type=\"gce_instance\""
       comparison      = "COMPARISON_GT"
       threshold_value = 5
       duration        = "0s" # log-based counters are sparse: one point must be enough

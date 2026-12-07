@@ -117,16 +117,26 @@ BASELINE_INSTANCE=$(gcloud compute instance-groups managed list-instances "${MIG
     --region="${REGION}" \
     --project="${PROJECT_ID}" \
     --filter="instanceStatus=RUNNING" \
-    --format='value(instance)' | head -1)
+    --limit=1 \
+    --format='value(instance)')
 if [ -z "${BASELINE_INSTANCE}" ]; then
     fail "MIG has no RUNNING instance — state is already broken (or the VM is still starting), don't start the drill"
 fi
 BASELINE_NAME=$(basename "${BASELINE_INSTANCE}")
 BASELINE_ZONE=$(echo "${BASELINE_INSTANCE}" | awk -F/ '{for (i=1;i<=NF;i++) if ($i=="zones") print $(i+1)}')
+# Stateful MIGs preserve the instance name across RECREATE, so track the
+# numeric GCE instance id (unique per VM incarnation) to detect replacement.
+BASELINE_ID=$(gcloud compute instances describe "${BASELINE_NAME}" \
+    --zone="${BASELINE_ZONE}" \
+    --project="${PROJECT_ID}" \
+    --format='value(id)')
+if [ -z "${BASELINE_ID}" ]; then
+    fail "Could not resolve numeric instance ID for ${BASELINE_NAME}"
+fi
 
-log "  baseline instance: ${BASELINE_NAME} (zone=${BASELINE_ZONE})"
+log "  baseline instance: ${BASELINE_NAME} (id=${BASELINE_ID}, zone=${BASELINE_ZONE})"
 
-EXTERNAL_PRE=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 10 "${EXTERNAL_URL}" || echo "000")
+EXTERNAL_PRE=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 10 "${EXTERNAL_URL}" 2>/dev/null) || EXTERNAL_PRE="000"
 log "  baseline external probe: HTTP ${EXTERNAL_PRE}"
 if [ "${EXTERNAL_PRE}" != "200" ]; then
     log "  WARNING: external probe is not 200 before the drill; MTTR figures will be misleading. Abort if this wasn't expected."
@@ -154,18 +164,29 @@ while [ $(($(date -u +%s) - T_KILL)) -lt "${MAX_WAIT_SECONDS}" ]; do
     CURRENT=$(gcloud compute instance-groups managed list-instances "${MIG_NAME}" \
         --region="${REGION}" \
         --project="${PROJECT_ID}" \
-        --format='value(instance)' 2>/dev/null | head -1 || true)
+        --filter="instanceStatus=RUNNING" \
+        --limit=1 \
+        --format='value(instance)' 2>/dev/null || true)
     ELAPSED=$(( $(date -u +%s) - T_KILL ))
-    if [ -n "${CURRENT}" ] && [ "$(basename "${CURRENT}")" != "${BASELINE_NAME}" ]; then
+    CURRENT_ID=""
+    if [ -n "${CURRENT}" ]; then
+        CURRENT_NAME=$(basename "${CURRENT}")
+        CURRENT_ZONE=$(echo "${CURRENT}" | awk -F/ '{for (i=1;i<=NF;i++) if ($i=="zones") print $(i+1)}')
+        CURRENT_ID=$(gcloud compute instances describe "${CURRENT_NAME}" \
+            --zone="${CURRENT_ZONE}" \
+            --project="${PROJECT_ID}" \
+            --format='value(id)' 2>/dev/null || true)
+    fi
+    if [ -n "${CURRENT_ID}" ] && [ "${CURRENT_ID}" != "${BASELINE_ID}" ]; then
         T_REPLACEMENT=$(date -u +%s)
-        log "  replacement: $(basename "${CURRENT}") at t+$(( T_REPLACEMENT - T_KILL ))s"
+        log "  replacement: ${CURRENT_NAME} (id=${CURRENT_ID}) at t+$(( T_REPLACEMENT - T_KILL ))s"
         break
     fi
     # Per-tick log so docs/drills/README.md §What a drill run produces
     # claim ("structured log line per 15-second poll tick") actually
     # holds. Without this the operator sees silent stderr for 5-17
     # minutes and cannot distinguish a working poll from a hung one.
-    log "  poll t+${ELAPSED}s: no replacement yet (current=$(basename "${CURRENT:-none}"))"
+    log "  poll t+${ELAPSED}s: no replacement yet (current=$(basename "${CURRENT:-none}") id=${CURRENT_ID:-none})"
     sleep "${POLL_INTERVAL_SECONDS}"
 done
 
@@ -179,7 +200,7 @@ fi
 log "Step 2b: wait for external probe recovery"
 T_EXTERNAL_OK=""
 while [ $(($(date -u +%s) - T_KILL)) -lt "${MAX_WAIT_SECONDS}" ]; do
-    CODE=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 10 "${EXTERNAL_URL}" || echo "000")
+    CODE=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 10 "${EXTERNAL_URL}" 2>/dev/null) || CODE="000"
     ELAPSED=$(( $(date -u +%s) - T_KILL ))
     if [ "${CODE}" = "200" ]; then
         T_EXTERNAL_OK=$(date -u +%s)

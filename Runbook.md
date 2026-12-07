@@ -44,16 +44,16 @@ gcloud compute instance-groups managed list-instances n8n-mig \
   --project=$PROJECT_ID \
   --format="table(instance.basename(), status, instanceStatus, lastAttempt.errors.errors[0].message)"
 
-# 2. Was it a one-off or recurring?
-gcloud compute instance-groups managed list-instance-events n8n-mig \
+# 2. Was it a one-off or recurring? (check MIG errors + recent instance-insert audit logs)
+gcloud compute instance-groups managed list-errors n8n-mig \
   --region=$REGION \
   --project=$PROJECT_ID
 
-# 3. Check logs from the crashed VM
+# 3. Check logs from the crashed VM (gce_instance uses instance_id, not instance_name)
 gcloud logging read \
-  'resource.type="gce_instance" AND resource.labels.instance_name=~"n8n-.*"' \
+  'resource.type="gce_instance" AND (logName:"logs/startup_log" OR logName:"logs/cos_system")' \
   --project=$PROJECT_ID \
-  --format="table(timestamp,jsonPayload.message)" \
+  --format="table(timestamp,textPayload,jsonPayload.message)" \
   --order=desc \
   --limit=50
 
@@ -123,7 +123,7 @@ gcloud compute ssh $INSTANCE --zone=us-central1-a --tunnel-through-iap \
 ```bash
 gcloud compute instances describe $INSTANCE \
   --zone=us-central1-a --project=$PROJECT_ID \
-  --format="json(disks)" | jq '.[].disks[].deviceName'
+  --format="json(disks)" | jq '.disks[].deviceName'
 ```
 
 ### Resolution
@@ -228,9 +228,9 @@ Use this to update n8n or cloudflared **without recreating the VM** (2-5 seconds
 1. GitHub mirrors the new image to Artifact Registry (`us-central1-docker.pkg.dev/PROJECT_ID/n8n-docker/`)
 2. SSH into the running VM via IAP tunnel (no public port opened)
 3. Pull the new image (from AR if available, Docker Hub as fallback)
-4. `sed` updates `/home/docker/runtime.env` with the new image ref
-5. `docker stop n8n && docker run ... n8n` — replaces only the n8n container
-6. Verifies health after 30 seconds
+4. `sed` updates `/var/lib/docker/compose/n8n/.env` with the new image refs
+5. `docker-compose up -d --force-recreate n8n cloudflared` — recreates only `n8n` and `cloudflared`
+6. Waits for `http://127.0.0.1:5678/healthz` (200 OK) and fails the workflow if unhealthy
 
 ### After Testing: Persist the Version in Code
 The in-place deploy changes the **running** container. If the VM is recreated (health check failure, zone incident), it boots with the version from `variables.tf`.
@@ -309,8 +309,12 @@ Changing the n8n encryption key means **all existing encrypted credentials in n8
 
 If n8n fails after rotation with `encryption key mismatch`:
 ```bash
-# Roll back to previous key version
+# Roll back to previous key version (startup_cos.sh reads versions/latest, so
+# disable the bad newer version first!)
 gcloud secrets versions list n8n-encryption-key --project=$PROJECT_ID
+
+gcloud secrets versions disable <bad_version> \
+  --secret=n8n-encryption-key --project=$PROJECT_ID
 
 gcloud secrets versions enable <previous_version> \
   --secret=n8n-encryption-key --project=$PROJECT_ID
@@ -338,8 +342,8 @@ gcloud secrets versions enable <previous_version> \
 
 ### How to Monitor
 ```bash
-# Watch MIG events during deploy
-gcloud compute instance-groups managed list-instance-events n8n-mig \
+# Watch MIG errors during deploy
+gcloud compute instance-groups managed list-errors n8n-mig \
   --region=us-central1 --project=$PROJECT_ID
 
 # Check VM status
@@ -425,7 +429,7 @@ gcloud compute scp $BACKUP_FILE $INSTANCE:/tmp/ --zone=us-central1-a --tunnel-th
 gcloud compute ssh $INSTANCE --zone=us-central1-a --tunnel-through-iap --command="
   set -e
   sudo docker stop n8n-n8n-1
-  sudo docker exec n8n-postgres-1 psql -U n8n -d postgres -c 'DROP DATABASE n8n'
+  sudo docker exec n8n-postgres-1 psql -U n8n -d postgres -c 'DROP DATABASE n8n WITH (FORCE)'
   # CREATE ROLE / CREATE DATABASE errors for objects that still exist are expected.
   gunzip -c /tmp/$BACKUP_FILE | sudo docker exec -i n8n-postgres-1 psql -q -U n8n -d postgres
   sudo docker exec n8n-postgres-1 psql -U n8n -d n8n -c 'select name, active from workflow_entity'
@@ -466,7 +470,7 @@ gcloud compute disks describe google-n8n-data \
 To check data is intact after VM restart:
 ```bash
 gcloud compute ssh $INSTANCE --zone=us-central1-a --tunnel-through-iap \
-  --command="df -h /mnt/disks/data && ls -la /mnt/disks/data/postgres/"
+  --command="df -h /mnt/disks/n8n-data && ls -la /mnt/disks/n8n-data/postgres/"
 ```
 
 ### 7.4 Terraform State Rollback
@@ -575,7 +579,7 @@ Run in order. Stop at the first signal that resolves the incident:
 3. **Triage by signal:**
    - `slo_fast_burn` or `slo_slow_burn` → §1 (MIG recreation) or §3 (startup timeout)
    - `startup_critical` → §3 (startup timeout); the log filter identifies the exact VM
-   - `log_ingestion_absent` → Ops Agent broken; SSH and run `journalctl -u google-cloud-ops-agent`
+   - `log_ingestion_absent` → COS logging broken; SSH and check `google-logging-enabled=true` metadata and `sudo journalctl -u fluent-bit` / `google-fluentd`
    - Disk not attached → §2
    - Budget alert → §8
 4. If no procedure resolves within the SLA → escalate and begin a post-mortem draft.
@@ -601,7 +605,7 @@ Incident playbook for the SRE auto-diagnostics Cloud Function (`sre-agent`).
 ---
 
 ### Symptoms
-- Alert policy `SRE agent health degraded (diagnosis failures)` is triggered in Cloud Monitoring
+- Alert policy `SRE agent health degraded (HTTP 5xx)` is triggered in Cloud Monitoring
 - Telegram alerts are missing or silent when Cloud Monitoring alert policies fire
 - Telegram alerts show prefix `[budget exhausted]` or `[llm down: <reason>]`
 
@@ -610,11 +614,12 @@ Incident playbook for the SRE auto-diagnostics Cloud Function (`sre-agent`).
 PROJECT_ID="<YOUR_PROJECT_ID>"
 REGION="us-central1"
 
-# 1. Check Cloud Function status
+# 1. Check Cloud Function Gen2 status
 gcloud functions describe sre-agent \
+  --gen2 \
   --region=$REGION \
   --project=$PROJECT_ID \
-  --format="table(name, status, serviceConfig.serviceAccountEmail, eventTrigger.pubsubTopic)"
+  --format="table(name, state, serviceConfig.serviceAccountEmail, eventTrigger.pubsubTopic)"
 
 # 2. View Cloud Function error logs
 gcloud logging read \
@@ -626,7 +631,7 @@ gcloud logging read \
 
 # 3. Check for specific LLM call failure events in logs
 gcloud logging read \
-  'resource.type="cloud_run_revision" AND resource.labels.service_name="sre-agent" AND (jsonPayload.event="llm_failed" OR jsonPayload.event="diagnosis_failed" OR jsonPayload.event="budget_exhausted")' \
+  'resource.type="cloud_run_revision" AND resource.labels.service_name="sre-agent" AND (jsonPayload.event="llm_failed" OR jsonPayload.event="processing_error" OR jsonPayload.event="processing_timeout" OR jsonPayload.event="budget_exhausted")' \
   --project=$PROJECT_ID \
   --format="json(timestamp, jsonPayload)" \
   --order=desc \
@@ -649,7 +654,7 @@ gcloud logging read \
 
 ### Resolution
 
-See step-by-step procedures in [docs/sre-agent-runbook.md](file:///c:/Users/oleia/Documents/2026/antigravity/gcp-self-healing-infra/docs/sre-agent-runbook.md):
+See step-by-step procedures in [docs/sre-agent-runbook.md](docs/sre-agent-runbook.md):
 - **Step 1: Disable SRE Agent (Kill-Switch)**
 - **Step 2: Rotate LLM API Key**
 - **Step 3: Troubleshoot Diagnosis Failures**
@@ -676,16 +681,16 @@ export INSTANCE=$(gcloud compute instance-groups managed list-instances n8n-mig 
 | Command | When |
 |---|---|
 | `gcloud compute instance-groups managed list-instances n8n-mig --region=$REGION --project=$PROJECT_ID` | Check MIG and VM status |
-| `gcloud compute instance-groups managed list-instance-events n8n-mig --region=$REGION --project=$PROJECT_ID` | MIG history (recreations, failures) |
+| `gcloud compute instance-groups managed list-errors n8n-mig --region=$REGION --project=$PROJECT_ID` | MIG errors (recreations, failures) |
 | `gcloud compute ssh $INSTANCE --zone=$ZONE --tunnel-through-iap` | SSH into VM (no open ports) |
 | `gcloud compute ssh $INSTANCE --zone=$ZONE --tunnel-through-iap --command="..."` | Run single command on VM |
 | `tail -f /var/log/startup.log` | Full startup trace (run on VM) |
-| `docker ps` | Container status (run on VM) |
-| `docker logs --tail=50 n8n-n8n-1` | n8n errors (run on VM; compose names containers n8n-<service>-1) |
-| `df -h && ls -la /mnt/disks/data/postgres/` | Check disk mounted and data present (run on VM) |
+| `sudo docker ps` | Container status (run on VM) |
+| `sudo docker logs --tail=50 n8n-n8n-1` | n8n errors (run on VM; compose names containers `n8n-<service>-1`) |
+| `df -h && ls -la /mnt/disks/n8n-data/postgres/` | Check disk mounted and data present (run on VM) |
 | `ls -l /dev/disk/by-id/` | Verify disk symlinks (run on VM) |
 | `gcloud compute instances get-serial-port-output $INSTANCE --zone=$ZONE` | Serial console (when SSH fails) |
-| `gcloud logging read 'resource.type="gce_instance" AND resource.labels.instance_name=~"n8n-.*"' --project=$PROJECT_ID --limit=50` | Startup logs from Cloud Logging |
+| `gcloud logging read 'resource.type="gce_instance" AND logName:"logs/startup_log"' --project=$PROJECT_ID --limit=50` | Startup CRITICAL logs from Cloud Logging |
 | `gcloud secrets versions list n8n-db-secret --project=$PROJECT_ID` | List secret versions |
 | `gcloud compute disks describe google-n8n-data --zone=$ZONE --project=$PROJECT_ID` | Verify data disk exists |
 | `gcloud storage ls --versions "gs://<bucket>/terraform/state/default.tfstate"` | List Terraform state versions |
@@ -734,7 +739,7 @@ dockerd, and it needs a VM recreate).
 
 ```bash
 # From inside the VM:
-curl -sf http://localhost:8080/ && echo "Health server OK"
+curl -sf http://localhost:8080/healthz && echo "Health server OK"
 curl -sf http://localhost:5678/healthz && echo "n8n OK"
 
 # External check:

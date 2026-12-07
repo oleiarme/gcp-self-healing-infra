@@ -39,24 +39,35 @@ if ! command -v crane >/dev/null; then
   exit 1
 fi
 
-# Matches every `default = "<registry>/<repo>:<tag>@sha256:<hex64>"` line in
-# variables.tf. The regex is intentionally narrow so we never rewrite an
-# unrelated string by accident.
-IMAGE_LINE_RE='default[[:space:]]*=[[:space:]]*"[^"@]+:[^"@]+@sha256:[0-9a-f]{64}"'
+# Matches every uncommented `default = "<registry>/<repo>:<tag>@sha256:<hex64>"` line in
+# variables.tf. The regex is anchored so commented lines are never rewritten.
+IMAGE_LINE_RE='^[[:space:]]*default[[:space:]]*=[[:space:]]*"[^"@]+:[^"@]+@sha256:[0-9a-f]{64}"'
 
 changed=0
 failed=0
 
+mapfile -t image_lines < <(grep -E "$IMAGE_LINE_RE" "$TF_VARS_FILE" || true)
+if (( ${#image_lines[@]} == 0 )); then
+  echo "refresh-digests.sh: no pinned image defaults found in $TF_VARS_FILE" >&2
+  exit 1
+fi
+
 # Collect every "default = <image_ref>" occurrence.
-while IFS= read -r line; do
+for line in "${image_lines[@]}"; do
   current_ref="$(echo "$line" | sed -E 's/^.*default[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/')"
   image_with_tag="${current_ref%@*}" # strip "@sha256:..."
   current_digest="${current_ref#*@}" # "sha256:..."
 
   echo "→ resolving $image_with_tag (currently pinned to $current_digest)"
 
-  if ! new_digest="$(crane digest "$image_with_tag" 2>/dev/null)"; then
+  if ! new_digest="$(crane digest "$image_with_tag")"; then
     echo "  ✗ crane digest failed for $image_with_tag" >&2
+    failed=1
+    continue
+  fi
+
+  if [[ ! "$new_digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+    echo "  ✗ invalid digest returned for $image_with_tag: $new_digest" >&2
     failed=1
     continue
   fi
@@ -78,10 +89,11 @@ while IFS= read -r line; do
   # regex.
   esc_current="$(printf '%s\n' "$current_ref" | sed 's/[][\\\/.^$*&]/\\&/g')"
   esc_new="$(printf '%s\n' "$new_ref" | sed 's/[\/&]/\\&/g')"
-  sed -i "s/${esc_current}/${esc_new}/g" "$TF_VARS_FILE"
+  tmp_file="$(mktemp)"
+  sed "s/${esc_current}/${esc_new}/g" "$TF_VARS_FILE" > "$tmp_file"
+  mv "$tmp_file" "$TF_VARS_FILE"
   changed=1
-
-done < <(grep -E "$IMAGE_LINE_RE" "$TF_VARS_FILE")
+done
 
 if (( failed )); then
   exit 1

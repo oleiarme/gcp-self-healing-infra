@@ -66,6 +66,19 @@ jobs:
         continue-on-error: true
         run: |
           set -eo pipefail
+          IMG_RE='^[a-zA-Z0-9._/-]+:([a-zA-Z0-9._-]+)@sha256:([0-9a-f]{64})$'
+          if [[ ! "$TF_VAR_n8n_image" =~ $IMG_RE ]]; then
+            echo "::error::Invalid n8n_image ref (expected repo:tag@sha256:<64-hex>): $TF_VAR_n8n_image"
+            exit 1
+          fi
+          N8N_TAG="${BASH_REMATCH[1]}"
+          N8N_DS="${BASH_REMATCH[2]:0:8}"
+          if [[ ! "$TF_VAR_cloudflared_image" =~ $IMG_RE ]]; then
+            echo "::error::Invalid cloudflared_image ref (expected repo:tag@sha256:<64-hex>): $TF_VAR_cloudflared_image"
+            exit 1
+          fi
+          CF_TAG="${BASH_REMATCH[1]}"
+          CF_DS="${BASH_REMATCH[2]:0:8}"
           AR="${REGION}-docker.pkg.dev/${PROJECT}/${AR_REPO}"
           if ! gcloud artifacts repositories describe "$AR_REPO" \
                --location="$REGION" --project="$PROJECT" \
@@ -74,10 +87,8 @@ jobs:
             exit 0
           fi
           gcloud auth configure-docker "${REGION}-docker.pkg.dev" --quiet
-          N8N_DS="${TF_VAR_n8n_image##*@sha256:}"; N8N_DS="${N8N_DS:0:8}"
-          CF_DS="${TF_VAR_cloudflared_image##*@sha256:}"; CF_DS="${CF_DS:0:8}"
-          for PAIR in "${TF_VAR_n8n_image} ${AR}/n8n:${TF_VAR_n8n_image_tag}-${N8N_DS}" \
-                      "${TF_VAR_cloudflared_image} ${AR}/cloudflared:${TF_VAR_cloudflared_image_tag}-${CF_DS}"; do
+          for PAIR in "${TF_VAR_n8n_image} ${AR}/n8n:${N8N_TAG}-${N8N_DS}" \
+                      "${TF_VAR_cloudflared_image} ${AR}/cloudflared:${CF_TAG}-${CF_DS}"; do
             SRC="${PAIR%% *}"
             DST="${PAIR#* }"
             echo ">>> Mirroring ${SRC} → ${DST}"
@@ -110,17 +121,29 @@ jobs:
       - name: Deploy via SSH (IAP)
         run: |
           set -eo pipefail
-          # Build AR image refs (same logic as startup.sh locals)
+          IMG_RE='^[a-zA-Z0-9._/-]+:([a-zA-Z0-9._-]+)@sha256:([0-9a-f]{64})$'
+          if [[ ! "$TF_VAR_n8n_image" =~ $IMG_RE ]]; then
+            echo "::error::Invalid n8n_image ref (expected repo:tag@sha256:<64-hex>): $TF_VAR_n8n_image"
+            exit 1
+          fi
+          N8N_TAG="${BASH_REMATCH[1]}"
+          N8N_DS="${BASH_REMATCH[2]:0:8}"
+          if [[ ! "$TF_VAR_cloudflared_image" =~ $IMG_RE ]]; then
+            echo "::error::Invalid cloudflared_image ref (expected repo:tag@sha256:<64-hex>): $TF_VAR_cloudflared_image"
+            exit 1
+          fi
+          CF_TAG="${BASH_REMATCH[1]}"
+          CF_DS="${BASH_REMATCH[2]:0:8}"
+          # Build AR image refs (same logic as startup_cos.sh locals)
           AR="${REGION}-docker.pkg.dev/${PROJECT}/${AR_REPO}"
-          N8N_DS="${TF_VAR_n8n_image##*@sha256:}"; N8N_DS="${N8N_DS:0:8}"
-          CF_DS="${TF_VAR_cloudflared_image##*@sha256:}"; CF_DS="${CF_DS:0:8}"
-          AR_N8N="${AR}/n8n:${TF_VAR_n8n_image_tag}-${N8N_DS}"
-          AR_CF="${AR}/cloudflared:${TF_VAR_cloudflared_image_tag}-${CF_DS}"
-          gcloud compute ssh "${{ steps.vm.outputs.instance }}" \
-            --zone="${{ steps.vm.outputs.zone }}" \
-            --project="${PROJECT}" \
-            --tunnel-through-iap \
-            --command="sudo env N8N_PRIMARY='${AR_N8N}' N8N_FALLBACK='${TF_VAR_n8n_image}' CF_PRIMARY='${AR_CF}' CF_FALLBACK='${TF_VAR_cloudflared_image}' bash -s" <<'REMOTE'
+          AR_N8N="${AR}/n8n:${N8N_TAG}-${N8N_DS}"
+          AR_CF="${AR}/cloudflared:${CF_TAG}-${CF_DS}"
+          {
+            printf 'N8N_PRIMARY=%q\n' "$AR_N8N"
+            printf 'N8N_FALLBACK=%q\n' "$TF_VAR_n8n_image"
+            printf 'CF_PRIMARY=%q\n' "$AR_CF"
+            printf 'CF_FALLBACK=%q\n' "$TF_VAR_cloudflared_image"
+            cat <<'REMOTE'
               set -eo pipefail
               echo '=== In-Place Deploy ==='
 
@@ -134,6 +157,14 @@ jobs:
 
               # COS rootfs is read-only; Docker Compose V2 needs a writable config dir
               export DOCKER_CONFIG="/var/lib/docker/.docker-config"
+
+              if docker compose version >/dev/null 2>&1; then
+                COMPOSE_CMD="docker compose"
+              elif docker-compose version >/dev/null 2>&1; then
+                COMPOSE_CMD="docker-compose"
+              else
+                COMPOSE_CMD="/var/lib/docker/cli-plugins/docker-compose"
+              fi
 
               pull_with_fallback() {
                 local name="$1"
@@ -157,20 +188,32 @@ jobs:
 
               # Recreate containers with updated images (preserves all env vars from .env)
               cd "$COMPOSE_DIR"
-              /var/lib/docker/cli-plugins/docker-compose up -d --force-recreate n8n cloudflared
+              $COMPOSE_CMD up -d --force-recreate n8n cloudflared
 
-              # Wait for n8n to become healthy
+              # Wait for n8n to become healthy; fail the deploy if it never responds 200.
+              HEALTHY=false
               for i in {1..30}; do
                 if curl -sf http://127.0.0.1:5678/healthz >/dev/null 2>&1; then
                   echo 'n8n is healthy'
+                  HEALTHY=true
                   break
                 fi
                 sleep 2
               done
 
+              $COMPOSE_CMD ps
+              if [ "$HEALTHY" != "true" ]; then
+                echo 'ERROR: n8n did not become healthy on http://127.0.0.1:5678/healthz within 60s' >&2
+                docker logs --tail=30 n8n-n8n-1 >&2 || true
+                exit 1
+              fi
               echo '=== Deploy complete ==='
-              /var/lib/docker/cli-plugins/docker-compose ps
           REMOTE
+          } | gcloud compute ssh "${{ steps.vm.outputs.instance }}" \
+            --zone="${{ steps.vm.outputs.zone }}" \
+            --project="${PROJECT}" \
+            --tunnel-through-iap \
+            --command="sudo bash -s"
       # Quick health check after deploy
       - name: Verify deployment
         run: |

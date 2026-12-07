@@ -84,3 +84,13 @@ resource "google_firestore_field" "incident_windows_ttl" {
   ttl_config {}
   index_config {}
 }
+
+resource "google_firestore_field" "diagnoses_skipped_ttl" {
+  project    = var.project_id
+  database   = google_firestore_database.default.name
+  collection = "diagnoses_skipped"
+  field      = "ttl_expires_at"
+
+  ttl_config {}
+  index_config {}
+}
