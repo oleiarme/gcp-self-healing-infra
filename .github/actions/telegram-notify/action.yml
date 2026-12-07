@@ -27,12 +27,19 @@ runs:
   steps:
     - name: Send Telegram message
       shell: bash
+      env:
+        TG_BOT_TOKEN: ${{ inputs.bot_token }}
+        TG_CHAT_ID: ${{ inputs.chat_id }}
+        TG_THREAD_ID: ${{ inputs.thread_id }}
+        TG_STATUS: ${{ inputs.status }}
+        TG_ACTION: ${{ inputs.action }}
+        TG_TRIGGER: ${{ inputs.trigger }}
       run: |
         command -v jq >/dev/null 2>&1 || { echo "::error::jq not found"; exit 1; }
         command -v curl >/dev/null 2>&1 || { echo "::error::curl not found"; exit 1; }
 
-        STATUS="${{ inputs.status }}"
-        ACTION="${{ inputs.action }}"
+        STATUS="$TG_STATUS"
+        ACTION="$TG_ACTION"
 
         if [ "$ACTION" = "start" ]; then
           if [ "$STATUS" = "success" ]; then
@@ -52,12 +59,12 @@ runs:
         ${TEXT}
         Action: ${ACTION}
         Status: ${STATUS}
-        Trigger: ${{ inputs.trigger }}"
+        Trigger: ${TG_TRIGGER}"
 
         PAYLOAD=$(jq -n \
-          --arg chat_id "${{ inputs.chat_id }}" \
+          --arg chat_id "$TG_CHAT_ID" \
           --arg text "$MESSAGE" \
-          --arg thread_id "${{ inputs.thread_id }}" \
+          --arg thread_id "$TG_THREAD_ID" \
           '{
             chat_id: $chat_id,
             text: $text,
@@ -65,11 +72,15 @@ runs:
             disable_web_page_preview: true
           } + (if $thread_id != "" and ($thread_id | test("^[0-9]+$")) then {message_thread_id: ($thread_id | tonumber)} else {} end)')
 
+        # Pass URL via -K - so bot_token does not appear on curl's argv.
         RESP=$(curl -s -X POST \
-          "https://api.telegram.org/bot${{ inputs.bot_token }}/sendMessage" \
+          -K - \
           -H "Content-Type: application/json" \
           -d "$PAYLOAD" \
-          -w "\n%{http_code}" 2>/dev/null || true)
+          -w "\n%{http_code}" 2>/dev/null <<CURLCFG || true
+        url = "https://api.telegram.org/bot${TG_BOT_TOKEN}/sendMessage"
+        CURLCFG
+        )
 
         HTTP_CODE=$(echo "$RESP" | tail -n1)
         BODY=$(echo "$RESP" | sed '$d')

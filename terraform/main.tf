@@ -25,7 +25,8 @@ resource "google_project_service" "required" {
     "servicenetworking.googleapis.com",
   ])
 
-  service = each.key
+  service            = each.key
+  disable_on_destroy = false
 }
 
 resource "google_service_account" "vm_sa" {
@@ -170,7 +171,7 @@ resource "google_secret_manager_secret" "db_password" {
   secret_id = "n8n-db-secret"
   replication {
     user_managed {
-      replicas { location = "us-central1" }
+      replicas { location = var.region }
     }
   }
 
@@ -200,7 +201,7 @@ resource "google_secret_manager_secret" "n8n_key" {
   secret_id = "n8n-encryption-key"
   replication {
     user_managed {
-      replicas { location = "us-central1" }
+      replicas { location = var.region }
     }
   }
 
@@ -229,7 +230,7 @@ resource "google_secret_manager_secret" "cf_token" {
   secret_id = "n8n-cf-token"
   replication {
     user_managed {
-      replicas { location = "us-central1" }
+      replicas { location = var.region }
     }
   }
 
@@ -262,7 +263,7 @@ resource "google_secret_manager_secret_iam_member" "cf_token_access" {
 
 resource "google_storage_bucket" "backup" {
   name                        = "${var.project_id}-backup-${random_id.bucket_suffix.hex}"
-  location                    = "US-CENTRAL1"
+  location                    = upper(var.region)
   uniform_bucket_level_access = true
   public_access_prevention    = "enforced"
   versioning {
@@ -276,7 +277,8 @@ resource "google_storage_bucket" "backup" {
 
   lifecycle_rule {
     condition {
-      age = 30
+      age        = 30
+      with_state = "LIVE"
     }
     action {
       type = "Delete"
@@ -311,7 +313,7 @@ resource "google_storage_bucket_iam_member" "backup_writer" {
 
 resource "google_storage_bucket" "logs" {
   name                        = "${var.backup_bucket_name}-logs"
-  location                    = "US-CENTRAL1"
+  location                    = upper(var.region)
   uniform_bucket_level_access = true
   public_access_prevention    = "enforced"
   versioning {
@@ -323,18 +325,71 @@ resource "google_storage_bucket" "logs" {
     log_object_prefix = "logs-access"
   }
 
+  lifecycle_rule {
+    condition {
+      age        = 90
+      with_state = "LIVE"
+    }
+    action {
+      type = "Delete"
+    }
+  }
+
+  lifecycle_rule {
+    condition {
+      days_since_noncurrent_time = 30
+      with_state                 = "ARCHIVED"
+    }
+    action {
+      type = "Delete"
+    }
+  }
+}
+
+# GCS access logging requires objectCreator for cloud-storage-analytics when
+# uniform_bucket_level_access is enabled; without it access logs are dropped.
+resource "google_storage_bucket_iam_member" "logs_gcs_analytics_writer" {
+  bucket = google_storage_bucket.logs.name
+  role   = "roles/storage.objectCreator"
+  member = "group:cloud-storage-analytics@google.com"
 }
 
 //checkov:skip=CKV_GCP_62: Terminal audit bucket
 resource "google_storage_bucket" "logs_audit" {
   name                        = "${var.backup_bucket_name}-logs-audit"
-  location                    = "US-CENTRAL1"
+  location                    = upper(var.region)
   uniform_bucket_level_access = true
   public_access_prevention    = "enforced"
 
   versioning {
     enabled = true
   }
+
+  lifecycle_rule {
+    condition {
+      age        = 90
+      with_state = "LIVE"
+    }
+    action {
+      type = "Delete"
+    }
+  }
+
+  lifecycle_rule {
+    condition {
+      days_since_noncurrent_time = 30
+      with_state                 = "ARCHIVED"
+    }
+    action {
+      type = "Delete"
+    }
+  }
+}
+
+resource "google_storage_bucket_iam_member" "logs_audit_gcs_analytics_writer" {
+  bucket = google_storage_bucket.logs_audit.name
+  role   = "roles/storage.objectCreator"
+  member = "group:cloud-storage-analytics@google.com"
 }
 
 # ==========================================
@@ -378,6 +433,8 @@ resource "google_artifact_registry_repository" "docker" {
       older_than = "604800s" # 7 days
     }
   }
+
+  depends_on = [google_project_service.artifactregistry_api]
 }
 
 resource "google_project_iam_member" "vm_sa_ar_reader" {
@@ -615,7 +672,8 @@ resource "google_billing_budget" "monthly_cap" {
   display_name    = "n8n self-healing infra — monthly cap"
 
   budget_filter {
-    projects = ["projects/${var.project_id}"]
+    # Billing Budgets API normalizes project IDs to project numbers.
+    projects = ["projects/${data.google_project.sre_current.number}"]
   }
 
   amount {
@@ -644,15 +702,11 @@ resource "google_billing_budget" "monthly_cap" {
     spend_basis       = "CURRENT_SPEND"
   }
 
-  # Reuse the same notification channel set as every SLO / startup /
-  # log-ingestion alert uses (see monitoring.tf). local.all_notification_channels
-  # resolves to email-only when Slack is opted out and email + Slack
-  # when var.slack_auth_token is provided, keeping the delivery path
-  # consistent with Runbook §6.1 ("monthly_cap budget 90% → P2 → Slack
-  # #n8n-ops"). Opting into pubsubTopic or additional channels is left
-  # for a later phase.
+  # Cloud Billing Budgets API only accepts type="email" channels in
+  # monitoring_notification_channels (Slack and Pub/Sub channels cause HTTP
+  # 400 INVALID_ARGUMENT).
   all_updates_rule {
-    monitoring_notification_channels = local.all_notification_channels
+    monitoring_notification_channels = [google_monitoring_notification_channel.email.id]
     disable_default_iam_recipients   = false
   }
 

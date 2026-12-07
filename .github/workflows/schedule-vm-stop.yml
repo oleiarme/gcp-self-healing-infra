@@ -19,6 +19,8 @@ on:
         type: boolean
         default: false
 
+permissions: {}
+
 concurrency:
   group: vm-schedule
   cancel-in-progress: false
@@ -64,7 +66,7 @@ jobs:
 
     env:
       GCP_PROJECT: ${{ vars.TF_VAR_project_id }}
-      GCP_REGION: us-central1
+      GCP_REGION: ${{ vars.TF_VAR_region || 'us-central1' }}
       MIG_NAME: n8n-mig
       WORKFLOW: n8n-vm-nightly-stop
 
@@ -100,9 +102,9 @@ jobs:
           # Scheduler execution is still running (waiting for the MIG / VM age).
           RUNNING=$(gcloud compute instance-groups managed list-instances "$MIG_NAME" \
             --region="$GCP_REGION" --project="$GCP_PROJECT" \
-            --filter="instanceStatus=RUNNING" --format="value(instance.basename())")
+            --filter="instanceStatus=(RUNNING OR PROVISIONING OR STAGING)" --format="value(instance.basename())")
           if [ -z "$RUNNING" ]; then
-            echo "::notice::No RUNNING VM in $MIG_NAME — nothing to stop"
+            echo "::notice::No RUNNING/starting VM in $MIG_NAME — nothing to stop"
             echo "changed=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi

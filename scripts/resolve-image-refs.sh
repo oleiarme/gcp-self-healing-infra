@@ -60,6 +60,13 @@ for name in "$@"; do
     exit 1
   fi
 
+  # Reject whitespace, newlines, quotes, or shell metacharacters so untrusted
+  # workflow_dispatch inputs cannot inject into GITHUB_ENV or downstream shells.
+  if [[ ! "$value" =~ ^[a-zA-Z0-9._/:@-]+$ ]]; then
+    echo "::error::resolve-image-refs.sh: invalid characters in ${env_name}: ${value}" >&2
+    exit 1
+  fi
+
   echo "${env_name}=${value} (from ${source})"
   echo "${env_name}=${value}" >> "$GITHUB_ENV"
 done

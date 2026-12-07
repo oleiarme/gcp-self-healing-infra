@@ -239,8 +239,9 @@ gcloud iam service-accounts add-iam-policy-binding "$SA" --project="$PROJECT_ID"
 
 # Project roles. roles/editor alone is not enough: it cannot set IAM policies,
 # and Terraform creates IAM bindings on the project, secrets, buckets and Pub/Sub topics.
+# roles/iap.tunnelResourceAccessor is required by app-deploy.yml for IAP SSH.
 for ROLE in roles/editor roles/resourcemanager.projectIamAdmin roles/secretmanager.admin \
-            roles/storage.admin roles/pubsub.admin; do
+            roles/storage.admin roles/pubsub.admin roles/iap.tunnelResourceAccessor; do
   gcloud projects add-iam-policy-binding "$PROJECT_ID" --member="serviceAccount:${SA}" --role="$ROLE"
 done
 
@@ -266,7 +267,8 @@ Configure **Settings → Secrets and variables → Actions**:
 | `TF_VAR_n8n_encryption_key` | ✅ | n8n encryption key (32+ random chars) |
 | `GCP_BILLING_ACCOUNT_ID` | optional | Enables `$5/month` billing budget alert |
 | `SLACK_BOT_TOKEN` | optional | Slack `xoxb-…` token for alert routing |
-| `TELEGRAM_BOT_TOKEN` | optional | Telegram bot token for deploy notifications |
+| `TELEGRAM_BOT_TOKEN` | optional | Telegram bot token for monitoring alerts (`n8n-telegram-alert`), SRE Agent, and VM schedule notifications |
+| `DIGEST_REFRESH_TOKEN` | optional | Fine-grained PAT (`contents:write`, `pull-requests:write`) so weekly digest-refresh PRs trigger CI checks |
 
 **Variables (non-secret):**
 | Name | Required | Description |
@@ -280,6 +282,10 @@ Configure **Settings → Secrets and variables → Actions**:
 | `TF_VAR_slack_channel` | optional | Slack channel for alerts (e.g. `#n8n-ops`) |
 | `BACKUP_BUCKET_NAME` | ✅ | Name prefix for the backup access-log buckets (`<name>-logs`, `<name>-logs-audit`). The backup bucket itself is named `<project_id>-backup-<random>`: get it with `terraform output -raw backup_bucket` |
 | `TELEGRAM_CHAT_ID` | optional | Telegram chat ID for notifications |
+| `TELEGRAM_THREAD_ID` | optional | Telegram topic/thread ID for notifications |
+| `VM_SCHEDULE_ENABLED` | optional | Set to `false` to pause GitHub fallback VM start/stop runs |
+| `TF_VAR_wif_pool_id` | optional | WIF pool ID to enable Terraform `attribute_condition` drift checks |
+| `TF_VAR_wif_provider_id` | optional | WIF OIDC provider ID (used with `TF_VAR_wif_pool_id`) |
 
 Push to `main` → CI/CD runs `deploy.yml`. The `terraform apply` step requires a human reviewer to approve via the `production` GitHub Environment.
 
