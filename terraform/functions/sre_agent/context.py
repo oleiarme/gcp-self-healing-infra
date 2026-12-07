@@ -116,13 +116,18 @@ def get_logs(
         for entry in entries:
             if len(out) >= max_lines:
                 break
+            ts = entry.timestamp or getattr(entry, "receive_timestamp", None) or since
             out.append(
                 LogLine(
-                    timestamp=entry.timestamp,
+                    timestamp=ts,
                     text=_entry_text(entry.payload)[:2000],
                     container=container_name,
                 )
             )
+        # Cloud Logging returns newest-first (timestamp desc); reverse so
+        # logs are chronological (oldest first, newest last), matching
+        # truncate_context() and natural reading order in prompts.py.
+        out.reverse()
         return out, False
 
     except (
@@ -367,10 +372,13 @@ def probe_external_reachability(host: str) -> dict:
         result["dns_error"] = str(exc)
 
     # Phase 2: TCP connect to port 443 (timeout 5s)
+    # Prefer the IP resolved in Phase 1 so sock.settimeout(5) actually bounds
+    # the call instead of blocking inside OS getaddrinfo().
+    tcp_target = result["dns_ips"][0] if result["dns_ips"] else host
     try:
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
             sock.settimeout(5)
-            sock.connect((host, 443))
+            sock.connect((tcp_target, 443))
             result["tcp_ok"] = True
     except Exception as exc:
         result["tcp_error"] = str(exc)

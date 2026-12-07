@@ -282,10 +282,11 @@ def _process_with_timeout(incident, correlation_id: str | None):
     timeout_sec = settings.processing_timeout_seconds
     result_holder: list = []
     error_holder: list = []
+    cancelled = threading.Event()
 
     def _do_processing():
         try:
-            diag = _gather_and_analyze(incident, correlation_id)
+            diag = _gather_and_analyze(incident, correlation_id, cancelled=cancelled)
             result_holder.append(diag)
         except Exception as exc:
             error_holder.append(exc)
@@ -295,6 +296,8 @@ def _process_with_timeout(incident, correlation_id: str | None):
     worker.join(timeout=timeout_sec)
 
     if worker.is_alive():
+        # Signal worker not to issue a paid LLM call if gather_context finishes late.
+        cancelled.set()
         # Timeout — use rule-based fallback
         logger.warning(
             "Processing timeout exceeded",
@@ -325,12 +328,18 @@ def _process_with_timeout(incident, correlation_id: str | None):
     return result_holder[0]
 
 
-def _gather_and_analyze(incident, correlation_id: str | None):
+def _gather_and_analyze(
+    incident,
+    correlation_id: str | None,
+    cancelled: threading.Event | None = None,
+):
     """Gather context, redact, truncate, and run LLM or fallback.
 
     Args:
         incident: Parsed incident.
         correlation_id: Correlation window ID.
+        cancelled: Optional event set when the caller timed out, preventing
+            orphaned worker threads from making unrecorded paid LLM calls.
 
     Returns:
         Diagnosis object.
@@ -343,6 +352,11 @@ def _gather_and_analyze(incident, correlation_id: str | None):
 
     # Truncate to token budget
     signals = truncate_context(signals)
+
+    if cancelled is not None and cancelled.is_set():
+        diagnosis = rule_based_diagnose(incident, signals)
+        diagnosis.hypothesis = f"[timeout] {diagnosis.hypothesis}"
+        return diagnosis
 
     # Budget check (Req 4.2, 4.4)
     if today_cost_usd() >= settings.llm_budget_usd_per_day:
@@ -371,6 +385,11 @@ def _gather_and_analyze(incident, correlation_id: str | None):
         diagnosis.hypothesis = f"[daily LLM limit] {diagnosis.hypothesis}"
         return diagnosis
 
+    if cancelled is not None and cancelled.is_set():
+        diagnosis = rule_based_diagnose(incident, signals)
+        diagnosis.hypothesis = f"[timeout] {diagnosis.hypothesis}"
+        return diagnosis
+
     # LLM call with fallback (Req 6.4)
     try:
         diagnosis = analyze_with_llm(incident, signals)
@@ -386,5 +405,13 @@ def _gather_and_analyze(incident, correlation_id: str | None):
         )
         diagnosis = rule_based_diagnose(incident, signals)
         diagnosis.hypothesis = f"[llm down: {reason}] {diagnosis.hypothesis}"
+        # Preserve billed token/cost accounting when the LLM returned HTTP 200
+        # but JSON/schema validation failed, so daily caps still apply.
+        billed_usage = getattr(exc, "llm_usage", None)
+        billed_cost = getattr(exc, "llm_cost_usd", None)
+        if isinstance(billed_usage, dict) and isinstance(billed_cost, (int, float)):
+            diagnosis.tokens_in = int(billed_usage.get("input", 0))
+            diagnosis.tokens_out = int(billed_usage.get("output", 0))
+            diagnosis.cost_usd = float(billed_cost)
 
     return diagnosis

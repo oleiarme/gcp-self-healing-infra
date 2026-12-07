@@ -44,8 +44,8 @@ services:
       - "127.0.0.1:5678:5678"
     environment:
       DB_TYPE: postgresdb
-      DB_POSTGRESDB_HOST: postgres
-      DB_POSTGRESDB_PORT: 5432
+      DB_POSTGRESDB_HOST: ${DB_HOST:-postgres}
+      DB_POSTGRESDB_PORT: ${DB_PORT:-5432}
       DB_POSTGRESDB_DATABASE: ${DB_NAME:-n8n}
       DB_POSTGRESDB_USER: ${DB_USER:-n8n}
       DB_POSTGRESDB_PASSWORD: ${DB_PASSWORD}
@@ -57,8 +57,7 @@ services:
       EXECUTIONS_DATA_SAVE_ON_ERROR: all
       EXECUTIONS_DATA_PRUNE: "true"
       EXECUTIONS_DATA_MAX_AGE_HISTORY: 24
-      N8N_RUNNERS_ENABLED: "true"
-      N8N_RUNNERS_MODE: internal
+      N8N_RUNNERS_ENABLED: "false"
       N8N_HOST: ${N8N_PUBLIC_HOST:-n8n.example.com}
       N8N_PROTOCOL: https
       WEBHOOK_URL: https://${N8N_PUBLIC_HOST:-n8n.example.com}/
@@ -84,13 +83,16 @@ services:
 
   cloudflared:
     image: ${CLOUDFLARED_IMAGE}
-    # "no": on a standby-pool restart dockerd re-runs on-failure containers
-    # killed at VM stop, before startup_cos.sh mounts the data disk. Without
-    # the tunnel that window is not reachable from outside.
-    restart: "no"
+    # on-failure: /healthz excludes cloudflared (a Cloudflare outage must not
+    # trigger a VM recreate), so Docker itself must restart cloudflared after
+    # a crash or OOM. startup_cos.sh stops pre-existing containers before
+    # mounting the data disk on standby-pool boots.
+    restart: on-failure
     labels:
       container_name: "cloudflared"
-    command: tunnel --no-autoupdate --protocol http2 --metrics 0.0.0.0:2000 run --token ${CF_TOKEN}
+    environment:
+      TUNNEL_TOKEN: ${CF_TOKEN}
+    command: tunnel --no-autoupdate --protocol http2 --metrics 0.0.0.0:2000 run
     ports:
       - "127.0.0.1:2000:2000"
     depends_on:
@@ -110,8 +112,8 @@ services:
       - "8080:8080"
     environment:
       N8N_URL: "http://n8n:5678/healthz"
-      POSTGRES_HOST: "postgres"
-      POSTGRES_PORT: "5432"
+      POSTGRES_HOST: "${DB_HOST:-postgres}"
+      POSTGRES_PORT: "${DB_PORT:-5432}"
       POSTGRES_USER: "${DB_USER:-n8n}"
       POSTGRES_DB: "${DB_NAME:-n8n}"
       POSTGRES_PASSWORD: ${DB_PASSWORD}

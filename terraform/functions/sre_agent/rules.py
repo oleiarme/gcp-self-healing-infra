@@ -9,6 +9,7 @@ Requirements: 6.4, 6.5
 """
 
 from datetime import datetime, timezone
+import re
 
 try:
     from .models import Diagnosis, Incident, Signal
@@ -119,6 +120,13 @@ _OOM_PATTERNS = [
     "memory allocation failed",
 ]
 
+# Word-boundary matcher for OOM so common substrings like "zoom" or "room" do
+# not hijack Priority #1 classification.
+_OOM_REGEX = re.compile(
+    r"\b(?:out of memory|oom|oom_killed|killed process|cannot allocate memory|memory allocation failed)\b",
+    re.IGNORECASE,
+)
+
 _PG_FATAL_PATTERNS = [
     "fatal",
     "panic",
@@ -164,11 +172,8 @@ def _extract_probe_data(signals: list[Signal]) -> dict | None:
 
 
 def _has_oom_pattern(log_texts: list[str]) -> bool:
-    """Check if any log line matches OOM patterns."""
-    return any(
-        any(pattern in text.lower() for pattern in _OOM_PATTERNS)
-        for text in log_texts
-    )
+    """Check if any log line matches OOM patterns (word-bounded)."""
+    return any(_OOM_REGEX.search(text) is not None for text in log_texts)
 
 
 def _has_postgres_fatal_pattern(log_texts: list[str]) -> bool:
@@ -195,18 +200,26 @@ def _has_connection_refused_probe(probe_data: dict | None) -> bool:
         if "error" in key and isinstance(value, str):
             if "refused" in value.lower() or "econnrefused" in value.lower():
                 return True
-    # Also check *_ok fields being False with tcp specifically
-    if probe_data.get("tcp_ok") is False:
-        return True
+    # Only treat tcp_ok=False as connection refused when DNS succeeded and the
+    # error does not point to a timeout or DNS resolution failure.
+    if probe_data.get("tcp_ok") is False and probe_data.get("dns_ok") is not False:
+        tcp_err = str(probe_data.get("tcp_error") or "").lower()
+        if "timed out" not in tcp_err and "timeout" not in tcp_err and "name or service" not in tcp_err:
+            return True
     return False
 
 
 def _find_matching_lines(log_texts: list[str], patterns: list[str]) -> list[str]:
     """Find log lines matching any of the given patterns."""
+    use_oom_regex = patterns is _OOM_PATTERNS
     evidence: list[str] = []
     for text in log_texts:
-        text_lower = text.lower()
-        if any(pattern in text_lower for pattern in patterns):
+        matched = (
+            _OOM_REGEX.search(text) is not None
+            if use_oom_regex
+            else any(pattern in text.lower() for pattern in patterns)
+        )
+        if matched:
             # Truncate long lines for evidence
             ref = text[:200] if len(text) > 200 else text
             evidence.append(f"log:{ref}")
