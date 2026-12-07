@@ -238,10 +238,17 @@ jobs:
             echo "::notice::Instance template not being replaced — no VM guard needed"
             exit 0
           fi
-          if ! gcloud compute instance-groups managed describe "$MIG_NAME" \
-               --region="$REGION" --project="$PROJECT" --format="value(name)" >/dev/null 2>&1; then
-            echo "::notice::MIG $MIG_NAME does not exist yet (initial bootstrap) — no VM guard needed"
-            exit 0
+          # Skip the guard only on a confirmed "not found" (first deploy). Any
+          # other describe error (IAM, API outage) fails the job: skipping
+          # then would replace the template under a stopped VM.
+          if ! DESCRIBE_ERR=$(gcloud compute instance-groups managed describe "$MIG_NAME" \
+               --region="$REGION" --project="$PROJECT" --format="value(name)" 2>&1 >/dev/null); then
+            if echo "$DESCRIBE_ERR" | grep -qi 'was not found'; then
+              echo "::notice::MIG $MIG_NAME does not exist yet (initial bootstrap) — no VM guard needed"
+              exit 0
+            fi
+            echo "::error::Could not check MIG $MIG_NAME: $DESCRIBE_ERR"
+            exit 1
           fi
           # Let any running MIG action (e.g. a Stop VM in progress) finish
           # first, so the VM state below is final.
