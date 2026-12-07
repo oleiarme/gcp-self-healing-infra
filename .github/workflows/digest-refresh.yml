@@ -33,7 +33,7 @@ jobs:
     name: Resolve digests and open PR if changed
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Install crane
         # crane is the canonical go-containerregistry CLI for digest lookups.
@@ -41,8 +41,11 @@ jobs:
         # itself auditable.
         run: |
           VER="v0.20.2"
-          curl -sSfL "https://github.com/google/go-containerregistry/releases/download/${VER}/go-containerregistry_Linux_x86_64.tar.gz" \
-            | sudo tar -xz -C /usr/local/bin crane
+          # SHA256 from the release's checksums.txt. Update together with VER.
+          SHA256="c14340087103ba9dadf61d45acd20675490fd0ccbd56ac7901fc1b502137f44b"
+          curl -sSfL -o "${RUNNER_TEMP}/crane.tar.gz" "https://github.com/google/go-containerregistry/releases/download/${VER}/go-containerregistry_Linux_x86_64.tar.gz"
+          echo "${SHA256}  ${RUNNER_TEMP}/crane.tar.gz" | sha256sum -c -
+          sudo tar -xzf "${RUNNER_TEMP}/crane.tar.gz" -C /usr/local/bin crane
           crane version
 
       - name: Refresh digests in terraform/variables.tf
@@ -53,14 +56,14 @@ jobs:
         # would still produce syntactically valid HCL but break the plan.
         # Catching that here is strictly better than catching it in the PR
         # CI the reviewer would otherwise have to chase.
-        uses: hashicorp/setup-terraform@v4
+        uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4
       - run: |
           cd terraform
           terraform init -backend=false
           terraform validate
 
       - name: Open PR if variables.tf changed
-        uses: peter-evans/create-pull-request@v8
+        uses: peter-evans/create-pull-request@3ffccacd46053766916f087ce41d627c0b8cf2d1 # v8
         with:
           # A PR opened with GITHUB_TOKEN does not trigger other workflows,
           # so the required terraform-validate checks never run on it and

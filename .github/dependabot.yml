@@ -6,9 +6,9 @@ updates:
     schedule:
       interval: weekly
       day: monday
-    # All Actions in this repo are tagged by major version (`@v4` etc.) but
-    # we still want Dependabot to PR minor + patch bumps in case of CVE
-    # fixes. Group them so we get one PR per week, not one per action.
+    # All Actions are pinned to a full commit SHA with the tag in a trailing
+    # comment (`@<sha> # v4`). Dependabot updates both the SHA and the
+    # comment. Group them so we get one PR per week, not one per action.
     groups:
       ci-actions:
         patterns:
