@@ -103,6 +103,12 @@ resource "google_project_service" "workflows" {
   disable_on_destroy = false
 }
 
+resource "google_project_service" "workflowexecutions" {
+  project            = var.project_id
+  service            = "workflowexecutions.googleapis.com"
+  disable_on_destroy = false
+}
+
 # The same SA runs the workflow (stop VM, create snoozes, write its logs)
 # and lets Cloud Scheduler start workflow executions.
 resource "google_project_iam_member" "vm_scheduler_roles" {
@@ -191,6 +197,7 @@ resource "google_cloud_scheduler_job" "vm_nightly_stop" {
 
   depends_on = [
     google_project_service.cloudscheduler,
+    google_project_service.workflowexecutions,
     google_project_iam_member.vm_scheduler_roles,
   ]
 }

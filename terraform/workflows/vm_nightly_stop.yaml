@@ -181,10 +181,13 @@ main:
                   t_now: ${t_now}
                 result: fast_end
             - slo_end_at:
+                # Anchor to fast_end (always the next 09:05 Lisbon) so a manual
+                # daytime stop (force=true between 09:05 and 15:05) never sets
+                # slo_end to today 15:05 (18 h before fast_end).
                 call: next_lisbon
                 args:
                   hhmm: ${snooze_slo_end}
-                  t_now: ${t_now}
+                  t_now: ${time.parse(fast_end)}
                 result: slo_end
             - snooze_fast:
                 switch:

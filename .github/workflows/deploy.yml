@@ -2,13 +2,13 @@ name: Deploy n8n Infrastructure
 
 on:
   push:
-    branches: [ main, infra-rewrite-experiment, experiment-new ]
+    branches: [ main ]
 
 # Never cancel a running deploy: a cancel can cut terraform apply or the
 # start/stop-VM steps in half. A newer push waits for the running deploy;
 # GitHub keeps only the newest waiting run (older waiting ones are cancelled).
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: deploy-production
   cancel-in-progress: false
 
 jobs:
@@ -34,6 +34,7 @@ jobs:
       AR_REPO: n8n-docker
       TF_VAR_project_id: ${{ vars.TF_VAR_project_id }}
       TF_VAR_region: ${{ vars.TF_VAR_region || 'us-central1' }}
+      TF_VAR_zone: ${{ vars.TF_VAR_zone || 'us-central1-a' }}
       TF_VAR_db_host: ${{ vars.TF_VAR_db_host || 'postgres' }}
       TF_VAR_db_user: ${{ vars.TF_VAR_db_user }}
       TF_VAR_n8n_public_host: ${{ vars.TF_VAR_n8n_public_host }}
@@ -43,6 +44,8 @@ jobs:
       TF_VAR_telegram_chat_id: ${{ vars.TELEGRAM_CHAT_ID }}
       TF_VAR_telegram_thread_id: ${{ vars.TELEGRAM_THREAD_ID }}
       TF_VAR_wif_allowed_repository: ${{ github.repository }}
+      TF_VAR_wif_pool_id: ${{ vars.TF_VAR_wif_pool_id }}
+      TF_VAR_wif_provider_id: ${{ vars.TF_VAR_wif_provider_id }}
       TF_VAR_github_repository_url: ${{ github.server_url }}/${{ github.repository }}
 
     steps:
@@ -205,11 +208,6 @@ jobs:
           echo ">>> Pushing healthz-sidecar:${TAG_LATEST}"
           docker push "${AR}/healthz-sidecar:${TAG_LATEST}"
 
-      - name: Warn on mirror failure
-        if: steps.mirror.outcome == 'failure'
-        run: |
-          echo "::warning::Artifact Registry mirror failed. VMs will fall back to public registries (slower boots, Docker Hub rate limits apply)."
-
       - name: Terraform Plan
         run: terraform plan -out=tfplan
         env:
@@ -235,9 +233,14 @@ jobs:
           REPLACES_TEMPLATE=$(terraform show -json tfplan | jq -r '
             [.resource_changes[]?
              | select(.address == "google_compute_instance_template.tpl")
-             | select(.change.actions | index("create"))] | length')
+             | select((.change.actions | index("create")) and (.change.actions | index("delete")))] | length')
           if [ "$REPLACES_TEMPLATE" = "0" ]; then
-            echo "::notice::Instance template unchanged — no VM guard needed"
+            echo "::notice::Instance template not being replaced — no VM guard needed"
+            exit 0
+          fi
+          if ! gcloud compute instance-groups managed describe "$MIG_NAME" \
+               --region="$REGION" --project="$PROJECT" --format="value(name)" >/dev/null 2>&1; then
+            echo "::notice::MIG $MIG_NAME does not exist yet (initial bootstrap) — no VM guard needed"
             exit 0
           fi
           # Let any running MIG action (e.g. a Stop VM in progress) finish

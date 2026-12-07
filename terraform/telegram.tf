@@ -80,6 +80,8 @@ resource "google_pubsub_topic_iam_member" "monitoring_publisher" {
   role    = "roles/pubsub.publisher"
   member  = "serviceAccount:service-${data.google_project.current[0].number}@gcp-sa-monitoring-notification.iam.gserviceaccount.com"
   project = var.project_id
+
+  depends_on = [google_monitoring_notification_channel.telegram]
 }
 
 data "google_project" "current" {
@@ -100,7 +102,7 @@ data "archive_file" "telegram_fn" {
 resource "google_storage_bucket" "fn_source" {
   count                       = local.telegram_enabled ? 1 : 0
   name                        = "${var.project_id}-fn-source"
-  location                    = "US-CENTRAL1"
+  location                    = upper(var.region)
   uniform_bucket_level_access = true
   public_access_prevention    = "enforced"
 
@@ -108,8 +110,13 @@ resource "google_storage_bucket" "fn_source" {
     enabled = true
   }
 
+  # Only purge archived (superseded) source zips so the live archive
+  # referenced by the Cloud Function is never deleted after 30 days.
   lifecycle_rule {
-    condition { age = 30 }
+    condition {
+      days_since_noncurrent_time = 30
+      with_state                 = "ARCHIVED"
+    }
     action { type = "Delete" }
   }
 }
@@ -141,6 +148,9 @@ resource "google_cloudfunctions_function" "telegram_alert" {
   event_trigger {
     event_type = "google.pubsub.topic.publish"
     resource   = google_pubsub_topic.alerts[0].id
+    failure_policy {
+      retry = true
+    }
   }
 
   environment_variables = {
@@ -174,7 +184,7 @@ resource "google_secret_manager_secret" "telegram_bot_token" {
   secret_id = "telegram-bot-token"
   replication {
     user_managed {
-      replicas { location = "us-central1" }
+      replicas { location = var.region }
     }
   }
 }
@@ -192,4 +202,6 @@ resource "google_secret_manager_secret_iam_member" "telegram_token_accessor" {
   secret_id = google_secret_manager_secret.telegram_bot_token[0].id
   role      = "roles/secretmanager.secretAccessor"
   member    = "serviceAccount:${var.project_id}@appspot.gserviceaccount.com"
+
+  depends_on = [google_project_service.cloudfunctions]
 }

@@ -1,7 +1,14 @@
 *.tfstate
 *.tfstate.backup
+*.tfplan
+tfplan
 .terraform/
-terraform.tfvars
+.build/
+terraform/functions/*.zip
+backend.conf
+*.tfvars
+!*.tfvars.example
+.coverage
 .history/
 .kilo/
 .kiro/

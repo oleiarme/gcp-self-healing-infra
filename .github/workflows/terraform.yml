@@ -32,6 +32,7 @@ jobs:
             terraform:
               - 'terraform/**'
               - 'scripts/**'
+              - 'docs/drills/**'
               - '.github/scripts/**'
               - '.github/workflows/terraform.yml'
   terraform:
@@ -39,37 +40,33 @@ jobs:
     if: needs.changes.outputs.terraform == 'true'
     name: Validate & Lint
     runs-on: ubuntu-latest
+    env:
+      TF_PLUGIN_CACHE_DIR: ${{ runner.temp }}/terraform-plugin-cache
     defaults:
       run:
         working-directory: ./terraform
     steps:
-      - uses: actions/checkout@v7 
-      - name: Skip if no terraform changes
-        if: needs.changes.outputs.terraform != 'true'
-        run: echo "No terraform changes, skipping Terraform steps"
+      - uses: actions/checkout@v7
 
       - name: Setup Terraform
-        if: needs.changes.outputs.terraform == 'true'
         uses: hashicorp/setup-terraform@v4
 
       - name: Cache Terraform plugins
-        if: needs.changes.outputs.terraform == 'true'
         uses: actions/cache@v6
         with:
-          path: ~/.terraform.d/plugin-cache
-          key: terraform-${{ runner.os }}-${{ hashFiles('**/.terraform.lock.hcl') }}        # -backend=false — no real GCS bucket needed for validation
+          path: ${{ runner.temp }}/terraform-plugin-cache
+          key: terraform-${{ runner.os }}-${{ hashFiles('**/.terraform.lock.hcl') }}
 
       - name: Terraform Init
-        if: needs.changes.outputs.terraform == 'true'
-        run: terraform init -backend=false
+        run: |
+          mkdir -p "$TF_PLUGIN_CACHE_DIR"
+          terraform init -backend=false
 
       - name: Terraform Validate
-        if: needs.changes.outputs.terraform == 'true'
         run: terraform validate
 
       # Fails if any .tf file is not formatted
       - name: Terraform Format Check
-        if: needs.changes.outputs.terraform == 'true'
         run: terraform fmt -check -recursive
 
   shellcheck:
@@ -183,6 +180,7 @@ jobs:
           set -euo pipefail
           n8n=$(grep -oE 'docker\.io/n8nio/n8n:[^"]+' terraform/variables.tf | tr -d '"' | head -n1 || true)
           cf=$(grep -oE 'cloudflare/cloudflared:[^"]+' terraform/variables.tf | tr -d '"' | head -n1 || true)
+          pg=$(grep -oE 'docker\.io/library/postgres:[^"]+' terraform/variables.tf | tr -d '"' | head -n1 || true)
           if [ -z "$n8n" ]; then
             echo "ERROR: n8n image not found"
             exit 1
@@ -191,8 +189,13 @@ jobs:
             echo "ERROR: cloudflared image not found"
             exit 1
           fi
+          if [ -z "$pg" ]; then
+            echo "ERROR: postgres image not found"
+            exit 1
+          fi
           echo "n8n=$n8n" >> "$GITHUB_OUTPUT"
           echo "cloudflared=$cf" >> "$GITHUB_OUTPUT"
+          echo "postgres=$pg" >> "$GITHUB_OUTPUT"
 
       # Pinned to v0.36.0 (2026-04-22 release). aquasecurity migrated to
       # v-prefixed tags after a prior supply-chain incident; using the
@@ -210,6 +213,15 @@ jobs:
         uses: aquasecurity/trivy-action@v0.36.0
         with:
           image-ref: ${{ steps.images.outputs.cloudflared }}
+          severity: HIGH,CRITICAL
+          exit-code: "0"
+          ignore-unfixed: true
+          vuln-type: os,library
+
+      - name: Trivy — postgres image
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: ${{ steps.images.outputs.postgres }}
           severity: HIGH,CRITICAL
           exit-code: "0"
           ignore-unfixed: true
