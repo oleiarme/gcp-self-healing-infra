@@ -116,3 +116,19 @@ def test_startup_cos_inline_healthz_keeps_cloudflared_out_of_liveness():
     assert re.search(r"if include_tunnel:\s+results\.append\(check_cloudflared\(\)\)", inline)
     assert re.search(r"def _handle_healthz\(self\):.*?self\._handle_deep\(include_tunnel=False\)", inline, re.DOTALL)
     assert re.search(r"def _handle_deep\(self,\s*include_tunnel:\s*bool\s*=\s*True\):", inline)
+
+
+def test_startup_cos_inline_sidecar_is_identical_to_the_file():
+    """The inline copy is built when the AR image pull fails. It had drifted:
+    it lacked _boot_time(), so a sidecar restart reopened the 30-minute
+    "always healthy" window and hid a dead n8n from the MIG."""
+    startup = _read(ROOT, "scripts", "startup_cos.sh")
+    match = re.search(
+        r"cat <<'EOF' > \"\$COMPOSE_DIR/healthz-sidecar/healthz_server\.py\"\n(.*?)\nEOF\n",
+        startup,
+        re.DOTALL,
+    )
+    assert match
+    inline = match.group(1).replace("$${", "${").replace("%%{", "%{")
+    source = _read(ROOT, "scripts", "healthz-sidecar", "healthz_server.py")
+    assert inline.strip() == source.strip()

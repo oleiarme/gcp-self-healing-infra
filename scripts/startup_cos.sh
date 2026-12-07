@@ -107,6 +107,22 @@ if [ -z "$PROJECT_ID" ]; then
   exit 1
 fi
 
+# Stop the boot and page the owner. COS has no agent that ships
+# /var/log/startup.log, so the startup_critical alert (logs/startup_log,
+# "CRITICAL: startup failed") only sees what is written here through the
+# Logging API.
+startup_failed() { # reason
+  local text md="http://metadata.google.internal/computeMetadata/v1"
+  text="CRITICAL: startup failed — $(printf '%s' "$1" | tr -d '"\\')"
+  echo "❌ $text"
+  curl -s -o /dev/null --max-time 30 -X POST \
+    -H "Authorization: Bearer $ACCESS_TOKEN" \
+    -H "Content-Type: application/json" \
+    -d "{\"entries\":[{\"logName\":\"projects/$PROJECT_ID/logs/startup_log\",\"resource\":{\"type\":\"gce_instance\",\"labels\":{\"instance_id\":\"$(curl -s -H 'Metadata-Flavor: Google' "$md/instance/id")\",\"zone\":\"$(curl -s -H 'Metadata-Flavor: Google' "$md/instance/zone" | sed 's#.*/##')\"}},\"severity\":\"CRITICAL\",\"textPayload\":\"$text\"}]}" \
+    "https://logging.googleapis.com/v2/entries:write" || echo "⚠️ Could not write the CRITICAL line to Cloud Logging" >&2
+  exit 1
+}
+
 fetch_secret() {
   # shellcheck disable=SC2034
   local secret_name="$1"
@@ -176,19 +192,23 @@ if [ ! -b "$DATA_DISK" ]; then
 fi
 
 # Format only if provably blank (never wipe a damaged ext4 disk)
-if ! blkid "$DATA_DISK" | grep -q 'TYPE="ext4"'; then
+# (No "blkid | grep -q" pipe: under pipefail a SIGPIPE would read as "not ext4".)
+FS_TYPE=$(blkid -o value -s TYPE "$DATA_DISK" 2>/dev/null || true)
+if [ "$FS_TYPE" != "ext4" ]; then
   BLKID_RC=0
   blkid -p "$DATA_DISK" >/dev/null 2>&1 || BLKID_RC=$?
-  # A new GCE disk reads as zeros. head/tr/wc, not cmp: COS may not ship
-  # diffutils, and a missing cmp would block every first boot.
-  NONZERO_BYTES=$(head -c 4194304 "$DATA_DISK" | tr -d '\000' | wc -c)
+  NONZERO_BYTES=1
+  if [ "$BLKID_RC" -eq 2 ]; then
+    # A new GCE disk reads as zeros. head/tr/wc, not cmp: COS may not ship
+    # diffutils, and a missing cmp would block every first boot. A read
+    # error counts as "not blank" instead of aborting under set -e.
+    NONZERO_BYTES=$(head -c 4194304 "$DATA_DISK" | tr -d '\000' | wc -c) || NONZERO_BYTES=1
+  fi
   if [ "$BLKID_RC" -eq 2 ] && [ "$NONZERO_BYTES" -eq 0 ]; then
     echo "Formatting new persistent disk..."
     mkfs.ext4 -m 0 -F -E lazy_itable_init=0,lazy_journal_init=0,discard "$DATA_DISK"
   else
-    # "CRITICAL: startup failed" is the text the startup_critical alert matches.
-    echo "❌ CRITICAL: startup failed — $DATA_DISK is not ext4 and not blank (blkid -p rc=$BLKID_RC); refusing to format. Run e2fsck manually or restore from GCS (Runbook.md §7.2)."
-    exit 1
+    startup_failed "$DATA_DISK is not ext4 and not blank (blkid -p rc=$BLKID_RC); refusing to format. Run e2fsck manually or restore from GCS (Runbook.md §7.2)."
   fi
 fi
 
@@ -449,7 +469,22 @@ CLOUDFLARED_METRICS_URL = os.environ.get("CLOUDFLARED_METRICS_URL", "http://clou
 
 PORT = int(os.environ.get("HEALTHZ_PORT", "8080"))
 
-START_TIME = time.time()
+
+
+def _boot_time() -> float:
+    """VM boot time, so a sidecar restart does not reopen the grace window.
+
+    /proc/uptime is not namespaced in Docker: it shows host uptime.
+    Falls back to process start if it cannot be read.
+    """
+    try:
+        with open("/proc/uptime") as f:
+            return time.time() - float(f.read().split()[0])
+    except (OSError, ValueError, IndexError):
+        return time.time()
+
+
+START_TIME = _boot_time()
 
 
 def check_postgres() -> dict:
@@ -732,10 +767,15 @@ if [ "$READY" != "true" ]; then
   exit 1
 fi
 
-# Sync DB role password from container env so secret rotation takes effect on existing data dirs
-if ! $COMPOSE_CMD exec -T postgres sh -c 'printf "ALTER USER :\"user\" WITH PASSWORD :'\''pw'\'';\n" | psql -U "$POSTGRES_USER" -d postgres -v ON_ERROR_STOP=1 -v user="$POSTGRES_USER" -v pw="$POSTGRES_PASSWORD" >/dev/null 2>&1'; then
-  echo "❌ Could not sync Postgres password"
-  exit 1
+# Sync DB role password from container env so secret rotation takes effect on existing data dirs.
+# psql reads the secret with \getenv (psql 15+), so it never appears on any
+# process command line (ps on the host shows container processes too).
+# "\\\\getenv": the shell's double quotes and printf each halve the backslashes.
+# Output stays hidden: a psql error can echo the statement with the secret.
+PW_RC=0
+$COMPOSE_CMD exec -T postgres sh -c 'printf "\\\\getenv u POSTGRES_USER\n\\\\getenv p POSTGRES_PASSWORD\nALTER USER :\"u\" WITH PASSWORD :'\''p'\'';\n" | psql -U "$POSTGRES_USER" -d postgres -v ON_ERROR_STOP=1 >/dev/null 2>&1' || PW_RC=$?
+if [ "$PW_RC" -ne 0 ]; then
+  startup_failed "could not sync the Postgres role password (psql rc=$PW_RC)"
 fi
 echo "✅ Postgres password synced with Secret Manager"
 
@@ -780,9 +820,8 @@ if [ "$HEALTHY" = true ]; then
   # container uses (old n8n versions after deploys), keep the running ones.
   docker image prune -af >/dev/null 2>&1 || echo "⚠️ docker image prune failed"
 else
-  echo "❌ CRITICAL: startup failed"
   $COMPOSE_CMD logs --no-log-prefix -n 100 2>/dev/null || true
-  exit 1
+  startup_failed "n8n stack not healthy after startup"
 fi
 
 # ==========================================
@@ -821,17 +860,27 @@ token() {
 }
 
 upload() { # file, object name
-  local code
-  code=$(curl -s -o /dev/null -w "%%{http_code}" --retry 3 --retry-all-errors --max-time 300 \
-    -X POST -T "$1" \
-    -H "Authorization: Bearer $(token)" \
-    -H "Content-Type: application/gzip" \
-    "https://storage.googleapis.com/upload/storage/v1/b/$${BACKUP_BUCKET}/o?uploadType=media&name=$2")
-  if [ "$${code}" != "200" ]; then
-    fail "GCS upload of $2 failed with HTTP code $${code}"
-    return 1
-  fi
-  echo "✅ Uploaded gs://$${BACKUP_BUCKET}/$2"
+  local code name="$2" try
+  # The VM role is objectCreator: it cannot overwrite. If an attempt stored
+  # the object but its response was lost, a retry under the same name gets
+  # 403. So each retry uses its own name: backup-<stamp>-retry2.sql.gz.
+  for try in 1 2 3; do
+    if [ "$${try}" -gt 1 ]; then
+      name="$${2%%.*}-retry$${try}.$${2#*.}"
+      sleep 5
+    fi
+    code=$(curl -s -o /dev/null -w "%%{http_code}" --max-time 300 \
+      -X POST -T "$1" \
+      -H "Authorization: Bearer $(token)" \
+      -H "Content-Type: application/gzip" \
+      "https://storage.googleapis.com/upload/storage/v1/b/$${BACKUP_BUCKET}/o?uploadType=media&name=$${name}") || true
+    if [ "$${code}" = "200" ]; then
+      echo "✅ Uploaded gs://$${BACKUP_BUCKET}/$${name}"
+      return 0
+    fi
+  done
+  fail "GCS upload of $2 failed with HTTP code $${code}"
+  return 1
 }
 
 log_result() { # severity, text
