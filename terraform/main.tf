@@ -300,9 +300,12 @@ resource "google_storage_bucket" "backup" {
   }
 }
 
+# Create-only: the VM only uploads new, uniquely named backups (restore is
+# done from a workstation, Runbook §7.2). objectAdmin would let anyone who
+# takes over n8n or the VM read and delete every backup.
 resource "google_storage_bucket_iam_member" "backup_writer" {
   bucket = google_storage_bucket.backup.name
-  role   = "roles/storage.objectAdmin"
+  role   = "roles/storage.objectCreator"
   member = "serviceAccount:${google_service_account.vm_sa.email}"
 }
 

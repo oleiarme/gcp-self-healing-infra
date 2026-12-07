@@ -336,9 +336,13 @@ resource "google_logging_metric" "postgres_fatal" {
   project = var.project_id
   filter  = <<-EOT
     resource.type="gce_instance"
-    AND jsonPayload.container.name="postgres"
     AND (
-      jsonPayload.log=~"(FATAL|PANIC|deadlock detected|out of memory)"
+      jsonPayload."cos.googleapis.com/container_name"="n8n-postgres-1"
+      OR jsonPayload.container.name="postgres"
+    )
+    AND (
+      jsonPayload.message=~"(FATAL|PANIC|deadlock detected|out of memory)"
+      OR jsonPayload.log=~"(FATAL|PANIC|deadlock detected|out of memory)"
       OR textPayload=~"(FATAL|PANIC|deadlock detected|out of memory)"
     )
   EOT
@@ -356,9 +360,13 @@ resource "google_logging_metric" "n8n_error" {
   project = var.project_id
   filter  = <<-EOT
     resource.type="gce_instance"
-    AND jsonPayload.container.name="n8n"
     AND (
-      jsonPayload.log=~"(ECONNREFUSED|workflow execution failed|ETIMEDOUT|FATAL|level=\"error\"|\"level\":\"error\")"
+      jsonPayload."cos.googleapis.com/container_name"="n8n-n8n-1"
+      OR jsonPayload.container.name="n8n"
+    )
+    AND (
+      jsonPayload.message=~"(ECONNREFUSED|workflow execution failed|ETIMEDOUT|FATAL|level=\"error\"|\"level\":\"error\")"
+      OR jsonPayload.log=~"(ECONNREFUSED|workflow execution failed|ETIMEDOUT|FATAL|level=\"error\"|\"level\":\"error\")"
       OR textPayload=~"(ECONNREFUSED|workflow execution failed|ETIMEDOUT|FATAL)"
     )
   EOT
