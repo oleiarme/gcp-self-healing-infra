@@ -112,11 +112,15 @@ fi
 # "CRITICAL: startup failed") only sees what is written here through the
 # Logging API.
 startup_failed() { # reason
-  local text md="http://metadata.google.internal/computeMetadata/v1"
+  local text token md="http://metadata.google.internal/computeMetadata/v1"
   text="CRITICAL: startup failed — $(printf '%s' "$1" | tr -d '"\\')"
   echo "❌ $text"
-  curl -s -o /dev/null --max-time 30 -X POST \
-    -H "Authorization: Bearer $ACCESS_TOKEN" \
+  # Fresh token: the boot can outlive the one fetched at the start.
+  token=$(curl -s -H "Metadata-Flavor: Google" "$md/instance/service-accounts/default/token" | sed -n 's/.*"access_token":"\([^"]*\)".*/\1/p')
+  [ -n "$token" ] || token="$${ACCESS_TOKEN:-}"
+  # -f: an HTTP error (401, 5xx) must count as a failure; duplicates are harmless.
+  curl -sf -o /dev/null --retry 3 --retry-all-errors --max-time 30 -X POST \
+    -H "Authorization: Bearer $token" \
     -H "Content-Type: application/json" \
     -d "{\"entries\":[{\"logName\":\"projects/$PROJECT_ID/logs/startup_log\",\"resource\":{\"type\":\"gce_instance\",\"labels\":{\"instance_id\":\"$(curl -s -H 'Metadata-Flavor: Google' "$md/instance/id")\",\"zone\":\"$(curl -s -H 'Metadata-Flavor: Google' "$md/instance/zone" | sed 's#.*/##')\"}},\"severity\":\"CRITICAL\",\"textPayload\":\"$text\"}]}" \
     "https://logging.googleapis.com/v2/entries:write" || echo "⚠️ Could not write the CRITICAL line to Cloud Logging" >&2
@@ -844,6 +848,7 @@ STAMP=$(date +%Y%m%dT%H%M%S)
 WORK=$(mktemp -d)
 trap 'rm -rf "$${WORK}"' EXIT
 ERRORS=""
+UPLOADED=""
 
 fail() {
   echo "❌ Error: $1" >&2
@@ -876,6 +881,7 @@ upload() { # file, object name
       "https://storage.googleapis.com/upload/storage/v1/b/$${BACKUP_BUCKET}/o?uploadType=media&name=$${name}") || true
     if [ "$${code}" = "200" ]; then
       echo "✅ Uploaded gs://$${BACKUP_BUCKET}/$${name}"
+      UPLOADED="$${UPLOADED:+$${UPLOADED}, }$${name}"
       return 0
     fi
   done
@@ -935,7 +941,8 @@ if [ -n "$${ERRORS}" ]; then
   log_result ERROR "CRITICAL: n8n backup failed - $${ERRORS}"
   exit 1
 fi
-log_result INFO "n8n backup ok: backup-$${STAMP}.sql.gz, workflows-$${STAMP}.tar.gz"
+# Real object names: a retried upload has a -retryN name.
+log_result INFO "n8n backup ok: $${UPLOADED}"
 BACKUPSCRIPT
 
 chmod +x "/var/lib/docker/compose/n8n/n8n-backup.sh"
