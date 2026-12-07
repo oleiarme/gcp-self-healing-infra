@@ -10,7 +10,9 @@
 # only supported way to inject these values at init time.
 
 bucket = "<project-id>-tfstate"
-prefix = "n8n-self-healing"
+# Must match the prefix CI uses (.github/workflows/deploy.yml, "Terraform Init"),
+# or a local apply and a CI apply write two separate states for one project.
+prefix = "terraform/state"
 
 # ---------------------------------------------------------------------------
 # Recommended bucket configuration (one-shot bootstrap, not Terraform-managed)

@@ -180,8 +180,10 @@ Performance Optimization Case Study
 ```bash
 cd terraform/bootstrap
 terraform init
-terraform apply -var="project_id=YOUR_PROJECT_ID"
+terraform apply -var="project_id=YOUR_PROJECT_ID" -var="bucket_name=YOUR_PROJECT_ID-tfstate"
 ```
+
+Use the same bucket name in `backend.conf` (step 2) and in the `TF_BACKEND_BUCKET` secret (step 6).
 
 ### 2. Configure backend
 
@@ -206,7 +208,50 @@ terraform plan
 terraform apply
 ```
 
-### 5. Deploy via GitHub Actions
+### 5. One-time: create the CI identity (WIF provider + deployer service account)
+
+CI authenticates through Workload Identity Federation (WIF), but CI cannot create its own identity. Run these commands once, before the first push. They are bash: on Windows use Cloud Shell, WSL or Git Bash, not PowerShell.
+
+```bash
+PROJECT_ID=YOUR_PROJECT_ID
+REPO=YOUR_GH_OWNER/gcp-self-healing-infra   # your fork
+SA=github-deployer@${PROJECT_ID}.iam.gserviceaccount.com
+PROJECT_NUMBER=$(gcloud projects describe "$PROJECT_ID" --format='value(projectNumber)')
+
+# APIs that WIF and the first terraform plan need before Terraform can enable the rest
+gcloud services enable iam.googleapis.com iamcredentials.googleapis.com sts.googleapis.com \
+  cloudresourcemanager.googleapis.com serviceusage.googleapis.com compute.googleapis.com \
+  --project="$PROJECT_ID"
+
+# Pool + provider. The condition must match what Terraform checks (main.tf, wif_expected_condition).
+gcloud iam workload-identity-pools create github-pool --project="$PROJECT_ID" --location=global
+gcloud iam workload-identity-pools providers create-oidc github --project="$PROJECT_ID" \
+  --location=global --workload-identity-pool=github-pool \
+  --issuer-uri="https://token.actions.githubusercontent.com" \
+  --attribute-mapping="google.subject=assertion.sub,attribute.repository=assertion.repository,attribute.ref=assertion.ref" \
+  --attribute-condition="assertion.repository == \"${REPO}\" && assertion.ref == \"refs/heads/main\""
+
+# Deployer service account, and permission for this repo to act as it
+gcloud iam service-accounts create github-deployer --project="$PROJECT_ID"
+gcloud iam service-accounts add-iam-policy-binding "$SA" --project="$PROJECT_ID" \
+  --role=roles/iam.workloadIdentityUser \
+  --member="principalSet://iam.googleapis.com/projects/${PROJECT_NUMBER}/locations/global/workloadIdentityPools/github-pool/attribute.repository/${REPO}"
+
+# Project roles. roles/editor alone is not enough: it cannot set IAM policies,
+# and Terraform creates IAM bindings on the project, secrets, buckets and Pub/Sub topics.
+for ROLE in roles/editor roles/resourcemanager.projectIamAdmin roles/secretmanager.admin \
+            roles/storage.admin roles/pubsub.admin; do
+  gcloud projects add-iam-policy-binding "$PROJECT_ID" --member="serviceAccount:${SA}" --role="$ROLE"
+done
+
+# Values for the GitHub secrets WIF_PROVIDER and WIF_SA
+echo "WIF_PROVIDER=projects/${PROJECT_NUMBER}/locations/global/workloadIdentityPools/github-pool/providers/github"
+echo "WIF_SA=${SA}"
+```
+
+If you set `GCP_BILLING_ACCOUNT_ID`, also grant the service account `roles/billing.costsManager` on the billing account, or the budget resource fails.
+
+### 6. Deploy via GitHub Actions
 
 Configure **Settings → Secrets and variables → Actions**:
 
@@ -233,7 +278,7 @@ Configure **Settings → Secrets and variables → Actions**:
 | `TF_VAR_region` | optional | GCP region (default: `us-central1`) |
 | `TF_VAR_zone` | optional | GCP zone (default: `us-central1-a`) |
 | `TF_VAR_slack_channel` | optional | Slack channel for alerts (e.g. `#n8n-ops`) |
-| `BACKUP_BUCKET_NAME` | ✅ | GCS bucket for Postgres backups |
+| `BACKUP_BUCKET_NAME` | ✅ | Name prefix for the backup access-log buckets (`<name>-logs`, `<name>-logs-audit`). The backup bucket itself is named `<project_id>-backup-<random>`: get it with `terraform output -raw backup_bucket` |
 | `TELEGRAM_CHAT_ID` | optional | Telegram chat ID for notifications |
 
 Push to `main` → CI/CD runs `deploy.yml`. The `terraform apply` step requires a human reviewer to approve via the `production` GitHub Environment.
@@ -245,7 +290,7 @@ Push to `main` → CI/CD runs `deploy.yml`. The `terraform apply` step requires 
 | Identity | Scope | IAM Bindings |
 |---|---|---|
 | `n8n-app-sa` (VM) | `cloud-platform` (required for Secret Manager) | `roles/logging.logWriter`, `roles/monitoring.metricWriter` (project), `roles/secretmanager.secretAccessor` per-secret |
-| GitHub Actions deployer | WIF federated | Project editor — scoped to `main` branch of this repo only via attribute condition |
+| GitHub Actions deployer | WIF federated | Project editor + IAM/secret/storage/Pub/Sub admin (see Quick Start §5) — scoped to `main` branch of this repo only via attribute condition |
 
 ### Keyless Authentication (WIF)
 

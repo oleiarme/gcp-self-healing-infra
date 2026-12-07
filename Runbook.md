@@ -388,8 +388,11 @@ To shrink a disk (e.g., from 20 GB to 10 GB):
 
 The `n8n-backup.timer` on the VM runs daily at 19:30 Europe/Lisbon (before the
 20:00 nightly stop; a missed day is caught up after the next start). It uploads
-two objects to the backup bucket (`$BACKUP_BUCKET_NAME`; kept 30 days, then 30 more
-days as a noncurrent version — list those with `gcloud storage ls -a`):
+two objects to the backup bucket (`$BACKUP_BUCKET`; kept 30 days, then 30 more
+days as a noncurrent version — list those with `gcloud storage ls -a`).
+The bucket is named `<project_id>-backup-<random>`, not the `BACKUP_BUCKET_NAME`
+variable (that one only names the `-logs` buckets). Get it from Terraform:
+`BACKUP_BUCKET=$(terraform -chdir=terraform output -raw backup_bucket)`.
 
 - `backup-<stamp>.sql.gz` — `pg_dumpall` (workflows, encrypted credentials, history);
 - `workflows-<stamp>.tar.gz` — one JSON per workflow (`n8n export:workflow --all --separate`).
@@ -401,7 +404,7 @@ Before 2026-11-27 the script ran `docker exec postgres` and never wrote a backup
 
 ```bash
 # Check latest backups on GCS, and the last run results
-gcloud storage ls -l gs://$BACKUP_BUCKET_NAME/ | sort -k2 | tail -4
+gcloud storage ls -l gs://$BACKUP_BUCKET/ | sort -k2 | tail -4
 gcloud logging read 'logName:"logs/n8n_backup"' --freshness=3d --limit=5   --format="value(timestamp,severity,textPayload)"
 
 # Trigger a backup now, and see its result
@@ -416,7 +419,7 @@ stop n8n, drop its database, restore, start n8n.
 
 ```bash
 BACKUP_FILE="backup-<stamp>.sql.gz"
-gcloud storage cp gs://$BACKUP_BUCKET_NAME/$BACKUP_FILE .
+gcloud storage cp gs://$BACKUP_BUCKET/$BACKUP_FILE .
 gcloud compute scp $BACKUP_FILE $INSTANCE:/tmp/ --zone=us-central1-a --tunnel-through-iap
 
 gcloud compute ssh $INSTANCE --zone=us-central1-a --tunnel-through-iap --command="

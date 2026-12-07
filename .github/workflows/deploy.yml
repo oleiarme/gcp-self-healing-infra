@@ -34,7 +34,7 @@ jobs:
       AR_REPO: n8n-docker
       TF_VAR_project_id: ${{ vars.TF_VAR_project_id }}
       TF_VAR_region: ${{ vars.TF_VAR_region || 'us-central1' }}
-      TF_VAR_db_host: ${{ vars.TF_VAR_db_host }}
+      TF_VAR_db_host: ${{ vars.TF_VAR_db_host || 'postgres' }}
       TF_VAR_db_user: ${{ vars.TF_VAR_db_user }}
       TF_VAR_n8n_public_host: ${{ vars.TF_VAR_n8n_public_host }}
       TF_VAR_oncall_email: ${{ vars.TF_VAR_oncall_email }}
@@ -46,7 +46,7 @@ jobs:
       TF_VAR_github_repository_url: ${{ github.server_url }}/${{ github.repository }}
 
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
 
       # Content-based tag: it changes only when scripts/healthz-sidecar
       # changes. A github.sha tag changed on every commit, which altered the
