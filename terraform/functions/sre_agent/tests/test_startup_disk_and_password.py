@@ -82,23 +82,47 @@ def test_startup_failed_writes_what_the_alert_matches():
     assert "echo \"❌ CRITICAL: startup failed\"" not in text
 
 
+def _logging_curl_stub(tmp: str, token: str = "fresh") -> tuple[str, str]:
+    """curl stub: answers metadata (id, zone, token); the Logging POST saves
+    its -d body and Authorization header. Returns (payload, auth) paths."""
+    payload, auth = os.path.join(tmp, "payload.json"), os.path.join(tmp, "auth")
+    _stub(tmp, "curl", f"""
+for a in "$@"; do case "$a" in
+  */instance/id) echo 123; exit 0;;
+  */instance/zone) echo projects/1/zones/us-central1-a; exit 0;;
+  */default/token) [ -n "{token}" ] && echo '{{"access_token":"{token}","expires_in":3599}}'; exit 0;;
+esac; done
+while [ $# -gt 0 ]; do
+  [ "$1" = "-d" ] && printf '%s' "$2" > "{payload}"
+  [ "$1" = "-H" ] && case "$2" in Authorization*) printf '%s' "$2" > "{auth}";; esac
+  shift
+done
+""")
+    return payload, auth
+
+
 @needs_bash
-def test_startup_failed_posts_valid_entry_and_exits():
+@pytest.mark.parametrize("fresh, expected", [("fresh", "Bearer fresh"), ("", "Bearer boot")])
+def test_startup_failed_posts_valid_entry_and_exits(fresh, expected):
+    """A fresh token is used (the boot one may have expired); boot token is the fallback."""
     fn = _render(_startup_failed_fn(_read_startup()))
     with tempfile.TemporaryDirectory() as tmp:
-        payload = os.path.join(tmp, "payload.json")
-        # curl stub: metadata calls answer, the Logging POST saves its -d body.
-        _stub(tmp, "curl", f"""
-for a in "$@"; do case "$a" in */instance/id) echo 123; exit 0;; */instance/zone) echo projects/1/zones/us-central1-a; exit 0;; esac; done
-while [ $# -gt 0 ]; do [ "$1" = "-d" ] && printf '%s' "$2" > "{payload}"; shift; done
-""")
-        rc, out = _run(f'set -euo pipefail\nACCESS_TOKEN=t\nPROJECT_ID=p\n{fn}\nstartup_failed \'disk "x" bad\'\necho NOT_REACHED\n', tmp)
+        payload, auth = _logging_curl_stub(tmp, fresh)
+        rc, out = _run(f'set -euo pipefail\nACCESS_TOKEN=boot\nPROJECT_ID=p\n{fn}\nstartup_failed \'disk "x" bad\'\necho NOT_REACHED\n', tmp)
         assert rc == 1, out
         assert "NOT_REACHED" not in out
         entry = json.load(open(payload))["entries"][0]
+        assert open(auth).read() == f"Authorization: {expected}"
     assert entry["logName"] == "projects/p/logs/startup_log"
+    assert entry["severity"] == "CRITICAL"
     assert entry["textPayload"].startswith("CRITICAL: startup failed")
     assert entry["resource"]["labels"] == {"instance_id": "123", "zone": "us-central1-a"}
+
+
+def test_startup_failed_curl_fails_on_http_errors_and_retries():
+    fn = _startup_failed_fn(_read_startup())
+    post = re.search(r"curl -sf[^\n]*--retry 3[^\n]*-X POST", fn)
+    assert post, "the Logging POST must use -f (401/5xx = failure) and --retry"
 
 
 # --- data disk guard ---
@@ -122,13 +146,16 @@ def test_disk_guard_runtime_behavior():
     script_body = _render(_startup_failed_fn(text)) + "\n" + _render(_disk_guard(text))
 
     def run_guard(disk_path, fs_type, blkid_p_rc):
+        """Returns (rc, output, mkfs called, Logging API payload or None)."""
         with tempfile.TemporaryDirectory() as tmp:
             marker = os.path.join(tmp, "mkfs_called")
             _stub(tmp, "blkid", f'[ "$1" = "-p" ] && exit {blkid_p_rc}\nprintf "%s\\n" "{fs_type}"\n')
             _stub(tmp, "mkfs.ext4", f'touch "{marker}"\n')
-            _stub(tmp, "curl", "exit 0\n")
-            rc, out = _run(f'set -euo pipefail\nDATA_DISK="{disk_path}"\n{script_body}\necho GUARD_DONE\n', tmp)
-            return rc, out, os.path.exists(marker)
+            payload, _ = _logging_curl_stub(tmp)
+            # Same variables the real script has set before this point.
+            rc, out = _run(f'set -euo pipefail\nACCESS_TOKEN=boot\nPROJECT_ID=p\nDATA_DISK="{disk_path}"\n{script_body}\necho GUARD_DONE\n', tmp)
+            posted = json.load(open(payload))["entries"][0] if os.path.exists(payload) else None
+            return rc, out, os.path.exists(marker), posted
 
     with tempfile.TemporaryDirectory() as d:
         zero = os.path.join(d, "zero.img")
@@ -140,17 +167,20 @@ def test_disk_guard_runtime_behavior():
             f.truncate(4194304)
         missing = os.path.join(d, "unreadable.img")
 
-        rc, out, mkfs = run_guard(zero, "", 2)  # brand-new disk
-        assert (rc, mkfs) == (0, True), out
+        rc, out, mkfs, posted = run_guard(zero, "", 2)  # brand-new disk
+        assert (rc, mkfs, posted) == (0, True, None), out
 
         for disk, p_rc in ((dirty, 2), (zero, 0), (missing, 2)):  # data / signature / read error
-            rc, out, mkfs = run_guard(disk, "", p_rc)
+            rc, out, mkfs, posted = run_guard(disk, "", p_rc)
             assert rc == 1 and not mkfs, out
-            assert "CRITICAL: startup failed" in out, out
             assert "GUARD_DONE" not in out
+            # The owner is paged: the entry really reached the Logging API.
+            assert posted is not None, out
+            assert posted["textPayload"].startswith("CRITICAL: startup failed")
+            assert "refusing to format" in posted["textPayload"]
 
-        rc, out, mkfs = run_guard(dirty, "ext4", 0)  # healthy disk
-        assert (rc, mkfs) == (0, False), out
+        rc, out, mkfs, posted = run_guard(dirty, "ext4", 0)  # healthy disk
+        assert (rc, mkfs, posted) == (0, False, None), out
         assert "GUARD_DONE" in out
 
 
@@ -158,7 +188,7 @@ def test_disk_guard_runtime_behavior():
 
 
 def _password_block(text):
-    return _block(text, r"\nPW_RC=0\n", r"Postgres password synced with Secret Manager")
+    return _block(text, r"\nPW_RC=0\n", r"Postgres password synced with Secret Manager\"")
 
 
 def test_postgres_password_synced_on_boot_without_secret_on_command_line():
@@ -171,6 +201,35 @@ def test_postgres_password_synced_on_boot_without_secret_on_command_line():
     assert "DB_PASSWORD" not in block
     assert "ON_ERROR_STOP=1" in block
     assert 'startup_failed "could not sync the Postgres role password' in block
+
+
+@needs_bash
+@pytest.mark.skipif(shutil.which("sh") is None, reason="sh not available")
+def test_password_sync_feeds_psql_exactly_these_lines():
+    """Runs the real quoting (outer bash, inner sh -c, printf) with a psql stub."""
+    block = _render(_password_block(_read_startup()))
+    secret = "n3w\"p$w o'rd;\\x"
+    with tempfile.TemporaryDirectory() as tmp:
+        stdin_file, args_file = os.path.join(tmp, "stdin"), os.path.join(tmp, "args")
+        _stub(tmp, "psql", f'printf "%s\\n" "$@" > "{args_file}"\ncat > "{stdin_file}"\n')
+        script = (
+            "set -euo pipefail\n"
+            'fakecompose() { shift 3; "$@"; }\nCOMPOSE_CMD=fakecompose\n'
+            'startup_failed() { echo "FAILED $1"; exit 1; }\n'
+            f"{block}\n"
+        )
+        env_secret = {"POSTGRES_USER": "n8n", "POSTGRES_PASSWORD": secret}
+        env = {**os.environ, **env_secret, "PATH": f"{tmp}:{os.environ.get('PATH', '')}"}
+        proc = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True, check=False)
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+        lines = open(stdin_file).read().splitlines()
+        args = open(args_file).read()
+    assert lines == [
+        "\\getenv u POSTGRES_USER",
+        "\\getenv p POSTGRES_PASSWORD",
+        "ALTER USER :\"u\" WITH PASSWORD :'p';",
+    ]
+    assert secret not in args and "n3w" not in args
 
 
 # --- GCS upload retries ---
@@ -192,8 +251,20 @@ n=$(cat "{count}" 2>/dev/null || echo 0); n=$((n+1)); echo $n > "{count}"
 printf 200
 """)
         _stub(tmp, "sleep", "exit 0\n")
-        rc, out = _run(f'set -euo pipefail\nBACKUP_BUCKET=b\ntoken() {{ echo t; }}\nfail() {{ echo "FAIL $*"; }}\n{upload}\nupload /dev/null backup-20261207T193000.sql.gz\n', tmp)
+        rc, out = _run(
+            f'set -euo pipefail\nBACKUP_BUCKET=b\nUPLOADED=""\ntoken() {{ echo t; }}\nfail() {{ echo "FAIL $*"; }}\n{upload}\n'
+            'upload /dev/null backup-20261207T193000.sql.gz\nupload /dev/null workflows-20261207T193000.tar.gz\n'
+            'echo "UPLOADED=$UPLOADED"\n',
+            tmp,
+        )
         assert rc == 0, out
         names = open(log).read().split()
-    assert names == ["backup-20261207T193000.sql.gz", "backup-20261207T193000-retry2.sql.gz"]
+    assert names == [
+        "backup-20261207T193000.sql.gz",
+        "backup-20261207T193000-retry2.sql.gz",
+        "workflows-20261207T193000.tar.gz",
+    ]
+    # The "backup ok" log line names the objects that really exist.
+    assert "UPLOADED=backup-20261207T193000-retry2.sql.gz, workflows-20261207T193000.tar.gz" in out
+    assert 'log_result INFO "n8n backup ok: $${UPLOADED}"' in _read_startup()
     assert "--retry" not in upload, "curl must not retry under the same name"
