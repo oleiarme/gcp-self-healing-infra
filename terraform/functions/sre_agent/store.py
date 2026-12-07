@@ -494,7 +494,10 @@ def find_or_create_incident_window(
                 update_data["severity"] = incident.severity
 
             txn.update(doc_ref, update_data)
-            return did_escalate
+            # Notify on a kind-priority escalation AND on a pure severity rise
+            # (e.g. a critical cpu joining a warning cpu window): otherwise the
+            # critical signal is correlated away with no diagnosis and no page.
+            return did_escalate or incoming_sev_rank > current_sev_rank
 
         escalated = bool(_update_in_transaction(transaction))
 

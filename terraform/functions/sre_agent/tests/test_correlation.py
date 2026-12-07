@@ -728,7 +728,11 @@ class TestEscalationCallback:
     def test_repeat_of_already_escalated_kind_no_callback(self, mock_get_db, mock_utcnow):
         from sre_agent.store import find_or_create_incident_window
 
-        now, _ = self._setup(mock_get_db, mock_utcnow, {"max_priority": 5})
+        # A window already escalated by a critical pg_fatal stores both
+        # max_priority=5 and severity=critical; a repeat changes neither.
+        now, _ = self._setup(
+            mock_get_db, mock_utcnow, {"max_priority": 5, "severity": "critical"}
+        )
         callback = MagicMock()
         incident = _make_incident(kind="pg_fatal", severity="critical", started_at=now)
 
@@ -778,3 +782,89 @@ class TestIncidentWindowTtl:
 
         data = mock_db.collection.return_value.add.call_args[0][0]
         assert data["ttl_expires_at"] == now + timedelta(days=30)
+
+
+class TestSeverityRiseNotifies:
+    """A same-kind signal that only raises severity must still page."""
+
+    @patch("sre_agent.store._utcnow")
+    @patch("sre_agent.store._get_db")
+    def test_critical_cpu_into_warning_cpu_window_calls_on_escalation(
+        self, mock_get_db, mock_utcnow
+    ):
+        # Correlated signals get no diagnosis; without the callback a
+        # critical cpu joining a warning cpu window would raise the stored
+        # severity silently and nobody would be told.
+        from sre_agent.store import find_or_create_incident_window
+
+        now = datetime(2026, 6, 15, 10, 1, 0, tzinfo=timezone.utc)
+        mock_utcnow.return_value = now
+        mock_db = MagicMock()
+        mock_get_db.return_value = mock_db
+
+        mock_window_doc = MagicMock()
+        mock_window_doc.id = "window-cpu-sev"
+        mock_window_doc.to_dict.return_value = {
+            "primary_kind": "cpu",
+            "resource_key": "n8n-prod-abc1",
+            "opened_at": now - timedelta(seconds=30),
+            "last_signal_at": now - timedelta(seconds=30),
+            "co_signals": [],
+            "incident_ids": ["inc-cpu-001"],
+            "severity": "warning",
+        }
+        mock_query = MagicMock()
+        mock_query.stream.return_value = iter([mock_window_doc])
+        mock_db.collection.return_value.where.return_value.where.return_value.where.return_value = mock_query
+        mock_transaction = MagicMock()
+        mock_db.transaction.return_value = mock_transaction
+
+        on_escalation = MagicMock()
+        incident = _make_incident(
+            incident_id="inc-cpu-002",
+            kind="cpu",
+            severity="critical",
+            started_at=now,
+            resource={"vm": "n8n-prod-abc1"},
+        )
+        window_id, correlated = find_or_create_incident_window(
+            incident, on_escalation=on_escalation
+        )
+
+        assert (window_id, correlated) == ("window-cpu-sev", True)
+        assert mock_transaction.update.call_args[0][1]["severity"] == "critical"
+        on_escalation.assert_called_once_with("window-cpu-sev")
+
+    @patch("sre_agent.store._utcnow")
+    @patch("sre_agent.store._get_db")
+    def test_same_severity_same_kind_does_not_notify(self, mock_get_db, mock_utcnow):
+        # Guard against over-notifying: a repeat warning cpu is pure noise.
+        from sre_agent.store import find_or_create_incident_window
+
+        now = datetime(2026, 6, 15, 10, 1, 0, tzinfo=timezone.utc)
+        mock_utcnow.return_value = now
+        mock_db = MagicMock()
+        mock_get_db.return_value = mock_db
+        mock_window_doc = MagicMock()
+        mock_window_doc.id = "window-cpu-same"
+        mock_window_doc.to_dict.return_value = {
+            "primary_kind": "cpu",
+            "resource_key": "n8n-prod-abc1",
+            "opened_at": now - timedelta(seconds=30),
+            "last_signal_at": now - timedelta(seconds=30),
+            "co_signals": [],
+            "incident_ids": ["inc-cpu-001"],
+            "severity": "warning",
+        }
+        mock_query = MagicMock()
+        mock_query.stream.return_value = iter([mock_window_doc])
+        mock_db.collection.return_value.where.return_value.where.return_value.where.return_value = mock_query
+        mock_db.transaction.return_value = MagicMock()
+
+        on_escalation = MagicMock()
+        incident = _make_incident(
+            incident_id="inc-cpu-003", kind="cpu", severity="warning",
+            started_at=now, resource={"vm": "n8n-prod-abc1"},
+        )
+        find_or_create_incident_window(incident, on_escalation=on_escalation)
+        on_escalation.assert_not_called()

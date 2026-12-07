@@ -49,7 +49,7 @@ jobs:
       TF_VAR_github_repository_url: ${{ github.server_url }}/${{ github.repository }}
 
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       # Content-based tag: it changes only when scripts/healthz-sidecar
       # changes. A github.sha tag changed on every commit, which altered the
@@ -90,21 +90,21 @@ jobs:
             postgres_image postgres_image_tag
 
       - name: Auth to GCP
-        uses: google-github-actions/auth@v3
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
         with:
           workload_identity_provider: ${{ secrets.WIF_PROVIDER }}
           service_account: ${{ secrets.WIF_SA }}
           
       
       - name: Setup Terraform
-        uses: hashicorp/setup-terraform@v4
+        uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4
         with:
           # Plain terraform binary: the wrapper would copy `terraform show
           # -json tfplan` (sensitive values included) into step outputs.
           terraform_wrapper: false
 
       - name: Setup gcloud
-        uses: google-github-actions/setup-gcloud@v3
+        uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3
 
       - name: Terraform Init
         run: |
@@ -238,10 +238,17 @@ jobs:
             echo "::notice::Instance template not being replaced — no VM guard needed"
             exit 0
           fi
-          if ! gcloud compute instance-groups managed describe "$MIG_NAME" \
-               --region="$REGION" --project="$PROJECT" --format="value(name)" >/dev/null 2>&1; then
-            echo "::notice::MIG $MIG_NAME does not exist yet (initial bootstrap) — no VM guard needed"
-            exit 0
+          # Skip the guard only on a confirmed "not found" (first deploy). Any
+          # other describe error (IAM, API outage) fails the job: skipping
+          # then would replace the template under a stopped VM.
+          if ! DESCRIBE_ERR=$(gcloud compute instance-groups managed describe "$MIG_NAME" \
+               --region="$REGION" --project="$PROJECT" --format="value(name)" 2>&1 >/dev/null); then
+            if echo "$DESCRIBE_ERR" | grep -qi 'was not found'; then
+              echo "::notice::MIG $MIG_NAME does not exist yet (initial bootstrap) — no VM guard needed"
+              exit 0
+            fi
+            echo "::error::Could not check MIG $MIG_NAME: $DESCRIBE_ERR"
+            exit 1
           fi
           # Let any running MIG action (e.g. a Stop VM in progress) finish
           # first, so the VM state below is final.

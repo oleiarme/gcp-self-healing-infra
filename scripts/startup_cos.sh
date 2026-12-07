@@ -66,9 +66,20 @@ else
   # shellcheck disable=SC2034
   COMPOSE_VERSION="v2.32.4"
   COMPOSE_URL="https://github.com/docker/compose/releases/download/$${COMPOSE_VERSION}/docker-compose-linux-x86_64"
+  # SHA256 of the release asset above (docker-compose-linux-x86_64.sha256 on
+  # the release page). Update together with COMPOSE_VERSION.
+  COMPOSE_SHA256="ed1917fb54db184192ea9d0717bcd59e3662ea79db48bff36d3475516c480a6b"
   if [ ! -x "$COMPOSE_BIN" ]; then
     mkdir -p /var/lib/docker/cli-plugins
-    retry curl -fsSL "$COMPOSE_URL" -o "$COMPOSE_BIN"
+    retry curl -fsSL "$COMPOSE_URL" -o "$COMPOSE_BIN.tmp"
+    # startup_failed() is not defined yet (no token this early), so fail
+    # the same way as the Docker readiness check above.
+    if ! echo "$COMPOSE_SHA256  $COMPOSE_BIN.tmp" | sha256sum -c - >/dev/null; then
+      rm -f "$COMPOSE_BIN.tmp"
+      echo "❌ docker-compose download failed SHA256 check"
+      exit 1
+    fi
+    mv "$COMPOSE_BIN.tmp" "$COMPOSE_BIN"
     chmod +x "$COMPOSE_BIN"
     echo "✅ Docker Compose $($COMPOSE_BIN version --short) installed"
   else
