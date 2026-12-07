@@ -458,7 +458,7 @@ resource "google_monitoring_alert_policy" "sre_vm_memory_high" {
       filter          = "metric.type=\"logging.googleapis.com/user/n8n/oom_killed\" resource.type=\"gce_instance\""
       comparison      = "COMPARISON_GT"
       threshold_value = 0
-      duration        = "60s"
+      duration        = "0s" # log-based counters are sparse: one point must be enough
       aggregations {
         alignment_period   = "60s"
         per_series_aligner = "ALIGN_SUM"
@@ -497,7 +497,7 @@ resource "google_monitoring_alert_policy" "sre_postgres_fatal" {
       filter          = "metric.type=\"logging.googleapis.com/user/n8n/postgres_fatal\" resource.type=\"gce_instance\""
       comparison      = "COMPARISON_GT"
       threshold_value = 0
-      duration        = "60s"
+      duration        = "0s" # log-based counters are sparse: one point must be enough
       aggregations {
         alignment_period   = "60s"
         per_series_aligner = "ALIGN_SUM"
@@ -536,7 +536,7 @@ resource "google_monitoring_alert_policy" "sre_n8n_error_spike" {
       filter          = "metric.type=\"logging.googleapis.com/user/n8n/n8n_error\" resource.type=\"gce_instance\""
       comparison      = "COMPARISON_GT"
       threshold_value = 5
-      duration        = "60s"
+      duration        = "0s" # log-based counters are sparse: one point must be enough
       aggregations {
         alignment_period   = "60s"
         per_series_aligner = "ALIGN_SUM"
