@@ -3,7 +3,9 @@ healthz-sidecar: Lightweight HTTP health-check server for COS deployments.
 
 Endpoints:
   /healthz      — Returns 200 during bootstrap grace window (first BOOTSTRAP_WINDOW_SECONDS),
-                   after that delegates to /healthz/deep logic.
+                   after that checks local postgres and n8n only (MIG liveness; a tunnel
+                   outage is still seen by the external uptime check through Cloudflare,
+                   which alerts the owner, and recreating the VM does not fix Cloudflare).
   /healthz/deep — All-or-nothing deep check:
                    1. Postgres SELECT 1 completes in < 1s
                    2. n8n /healthz responds with HTTP 200 in < 2s
@@ -130,13 +132,14 @@ def check_cloudflared() -> dict:
         return {"ok": False, "check": "cloudflared", "error": str(e)}
 
 
-def run_deep_checks() -> tuple[bool, list[dict]]:
-    """Run all three deep checks. Returns (all_ok, results)."""
+def run_deep_checks(include_tunnel: bool = True) -> tuple[bool, list[dict]]:
+    """Run deep checks. Returns (all_ok, results)."""
     results = [
         check_postgres(),
         check_n8n(),
-        check_cloudflared(),
     ]
+    if include_tunnel:
+        results.append(check_cloudflared())
     all_ok = all(r["ok"] for r in results)
     return all_ok, results
 
@@ -161,7 +164,7 @@ class HealthHandler(http.server.BaseHTTPRequestHandler):
 
     def _handle_healthz(self):
         """Bootstrap grace: return 200 during first BOOTSTRAP_WINDOW_SECONDS.
-        After that, delegate to deep check logic."""
+        After that, check local postgres and n8n only (skip tunnel for MIG liveness)."""
         uptime = time.time() - START_TIME
 
         if uptime < BOOTSTRAP_WINDOW_SECONDS:
@@ -177,12 +180,13 @@ class HealthHandler(http.server.BaseHTTPRequestHandler):
             self.wfile.write(json.dumps(body).encode())
             return
 
-        # After bootstrap grace, delegate to deep check
-        self._handle_deep()
+        # Skip cloudflared here: recreating the VM cannot fix a Cloudflare outage,
+        # and the external uptime check through Cloudflare still alerts the owner.
+        self._handle_deep(include_tunnel=False)
 
-    def _handle_deep(self):
-        """All-or-nothing deep health check."""
-        all_ok, results = run_deep_checks()
+    def _handle_deep(self, include_tunnel: bool = True):
+        """All-or-nothing health check (includes tunnel by default)."""
+        all_ok, results = run_deep_checks(include_tunnel=include_tunnel)
 
         if all_ok:
             self.send_response(200)

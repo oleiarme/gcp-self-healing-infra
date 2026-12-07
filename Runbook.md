@@ -267,7 +267,7 @@ This triggers `deploy.yml`, which recreates the VM with the new image permanentl
 | n8n encryption key | `n8n-encryption-key` | Security incident (⚠️ data loss risk if not done carefully) |
 | Cloudflare Tunnel token | `n8n-cf-token` | Cloudflare account change, token compromised |
 
-> **Note:** After secret rotation, the **running VM still uses the old secret** from memory. You must recreate the VM to pick up the new value.
+> **Note:** After secret rotation, the **running VM still uses the old secret** from memory. You must recreate the VM to pick up the new value. For `n8n-db-secret`, the startup script syncs the Postgres role password from Secret Manager on every boot, so rotating it only needs the VM recreate.
 
 ### How to Rotate
 
