@@ -130,6 +130,11 @@ output "artifact_registry_repo" {
   value       = google_artifact_registry_repository.docker.id
 }
 
+output "backup_bucket" {
+  description = "GCS bucket the VM writes daily backups to (not var.backup_bucket_name, which only names the -logs buckets)"
+  value       = google_storage_bucket.backup.name
+}
+
 output "persistent_data_disk" {
   description = "The persistent data disk used for Postgres"
   value       = google_compute_disk.data.id
