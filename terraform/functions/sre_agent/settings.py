@@ -72,7 +72,8 @@ class Settings(BaseSettings):
     max_context_tokens: int = 12000
 
     # ─── Processing ──────────────────────────────────────────────────
-    processing_timeout_seconds: int = 240
+    # 180s leaves 120s headroom for Telegram notify before the 300s function timeout.
+    processing_timeout_seconds: int = 180
 
     # ─── Redaction ────────────────────────────────────────────────────
     redact_ipv4: bool = False

@@ -14,11 +14,9 @@ In case of runaway LLM costs, incorrect diagnoses, or a loops during a P1 incide
 * **Escalation**: Lead SRE (@lead-sre)
 
 ### Action Steps
-1. Navigate to GCP Console → Cloud Functions → `sre-agent`.
-2. Click **Edit** → **Runtime, Build, Connections and Security Settings**.
-3. Under Environment variables, update `SRE_AGENT_ENABLED` to `false`.
-4. Click **Next** and then **Deploy**.
-5. Alternatively, update `sre_agent.tf` locally: Set `SRE_AGENT_ENABLED = "false"`, commit and push to main.
+1. For an **immediate temporary** stop, navigate to GCP Console → Cloud Functions → `sre-agent` → **Edit** → Environment variables → set `SRE_AGENT_ENABLED=false` → **Deploy**.
+   > **Important:** The next `terraform apply` from `deploy.yml` resets `SRE_AGENT_ENABLED` back to `"true"` because `terraform/sre_agent.tf` manages that env var.
+2. For a **persistent** disable, update `SRE_AGENT_ENABLED = "false"` in `terraform/sre_agent.tf`, commit, and merge to `main`.
 
 ---
 
@@ -80,15 +78,20 @@ Diagnose the agent if the `sre_agent_health_degraded` alert fires (indicating >5
 
 ## Nightly snooze
 
-`schedule-vm-stop.yml` snoozes alert policies by their `nightly_snooze`
-user label (see `terraform/monitoring.tf`), not by hardcoded IDs:
+The Cloud Workflow `n8n-vm-nightly-stop` (`terraform/workflows/vm_nightly_stop.yaml`,
+triggered at 20:00 Europe/Lisbon by Cloud Scheduler and backed up by
+`schedule-vm-stop.yml`) snoozes alert policies by their `nightly_snooze` user
+label (see `terraform/monitoring.tf` and `terraform/sre_agent.tf`), not by
+hardcoded IDs:
 
 * `fast` — symptom alerts (uptime, latency, MIG replacement, deep healthcheck,
-  CPU, Postgres FATAL, n8n errors). `schedule-vm-start.yml` ends the snooze
-  10 min after n8n is healthy.
+  CPU, Postgres FATAL, n8n errors). Snoozed until `09:05` Europe/Lisbon (or
+  shortened to `+10 min` if `schedule-vm-start.yml` had to start the VM).
 * `slo` — burn-rate alerts. Their 1h / 6h windows still contain the night's
-  failed probes, so the snooze ends 6h10m after n8n is healthy.
+  failed probes, so they stay snoozed until `15:05` Europe/Lisbon (6 h after
+  `09:05`, or `+6h10m` if started via `schedule-vm-start.yml`).
 
-`startup_critical`, `log_ingestion_absent`, OOM and the agent health alert are
-never snoozed. To snooze a new policy at night, give it
-`nightly_snooze = "fast"` (or `"slo"`) in `user_labels`.
+`startup_critical`, `backup_critical`, `log_ingestion_absent`, OOM
+(`sre_vm_memory_high`), and `sre_agent_health_degraded` are never snoozed. To
+snooze a new policy at night, give it `nightly_snooze = "fast"` (or `"slo"`) in
+`user_labels`.

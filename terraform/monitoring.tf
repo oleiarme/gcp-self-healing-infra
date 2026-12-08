@@ -171,7 +171,7 @@ resource "google_monitoring_alert_policy" "slo_fast_burn" {
     auto_close = "1800s"
   }
   documentation {
-    content   = "n8n is burning its 28d availability error budget at >=14.4× normal rate. Consult ${local.runbook_url_md} §1 / §2 immediately."
+    content   = "n8n is burning its 28d availability error budget at >=14.4× normal rate. Consult ${local.runbook_url_md} §1 / §3 immediately."
     mime_type = "text/markdown"
   }
 }
@@ -213,7 +213,7 @@ resource "google_monitoring_alert_policy" "slo_slow_burn" {
     auto_close = "7200s"
   }
   documentation {
-    content   = "n8n has been burning its 28d availability error budget at 6× normal rate for 6h. Investigate within next business day — ${local.runbook_url_md} §1 / §2."
+    content   = "n8n has been burning its 28d availability error budget at 6× normal rate for 6h. Investigate within next business day — ${local.runbook_url_md} §1 / §3."
     mime_type = "text/markdown"
   }
 }
@@ -278,7 +278,7 @@ resource "google_monitoring_alert_policy" "startup_critical" {
     auto_close = "3600s"
   }
   documentation {
-    content   = "Legacy Ubuntu startup alert: scripts/startup.sh wrote 'CRITICAL: startup failed' to startup_log via Ops Agent. On COS (scripts/startup_cos.sh), check /var/log/startup.log via serial console or SSH; ${local.runbook_url_md} §2 covers boot-loop triage."
+    content   = "Startup script emitted 'CRITICAL: startup failed' to logs/startup_log. On COS (scripts/startup_cos.sh), check /var/log/startup.log via serial console or SSH; ${local.runbook_url_md} §2 / §3 cover disk and boot-loop triage."
     mime_type = "text/markdown"
   }
 }
@@ -382,7 +382,7 @@ resource "google_monitoring_alert_policy" "log_ingestion_absent" {
     auto_close = "86400s"
   }
   documentation {
-    content   = "COS Cloud Logging (`cos_system`) produced zero entries for 24h (longer than the 12.5h nightly VM stop). Check metadata `google-logging-enabled=true` and `journalctl -u google-fluentd` / `fluent-bit` on the COS VM. ${local.runbook_url_md} §2."
+    content   = "COS Cloud Logging (`cos_system`) produced zero entries for 24h (longer than the 12.5h nightly VM stop). Check metadata `google-logging-enabled=true` and `journalctl -u google-fluentd` / `fluent-bit` on the COS VM. ${local.runbook_url_md} §3 / §9."
     mime_type = "text/markdown"
   }
 }
@@ -448,7 +448,7 @@ resource "google_monitoring_alert_policy" "mig_autohealing" {
     auto_close = "3600s"
   }
   documentation {
-    content   = "MIG created a new n8n VM — likely an auto-healing event (health check failed) or a rolling update. Check VM serial console and /var/log/startup.log for progress. ${local.runbook_url_md} §1 / §2."
+    content   = "MIG created a new n8n VM — likely an auto-healing event (health check failed) or a rolling update. Check VM serial console and /var/log/startup.log for progress. ${local.runbook_url_md} §1 / §3."
     mime_type = "text/markdown"
   }
 }

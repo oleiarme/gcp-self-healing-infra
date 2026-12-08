@@ -428,7 +428,7 @@ mkdir -p "$COMPOSE_DIR/healthz-sidecar"
 
 # Write healthz-sidecar files inline to ensure self-contained startup
 cat <<'EOF' > "$COMPOSE_DIR/healthz-sidecar/Dockerfile"
-FROM python:3.12-slim
+FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
 
 WORKDIR /opt
 
@@ -448,7 +448,7 @@ CMD ["python3", "healthz_server.py"]
 EOF
 
 cat <<'EOF' > "$COMPOSE_DIR/healthz-sidecar/requirements.txt"
-psycopg2-binary>=2.9,<3.0
+psycopg2-binary==2.9.13
 EOF
 
 cat <<'EOF' > "$COMPOSE_DIR/healthz-sidecar/healthz_server.py"

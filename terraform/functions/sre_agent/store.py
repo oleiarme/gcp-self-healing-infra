@@ -101,26 +101,47 @@ def is_duplicate(incident_id: str) -> bool:
         return False
 
 
-def mark_seen(incident_id: str, ttl_seconds: int = 3600) -> None:
-    """Write dedup document to Firestore `incidents/{id}`.
+def mark_seen(incident_id: str, ttl_seconds: int = 3600) -> bool:
+    """Atomically claim dedup document in Firestore `incidents/{id}`.
 
-    Document contains `seen_at` and `ttl_expires_at` for TTL-based expiry.
-    On Firestore error, logs warning and continues (Req 10.1).
+    Runs inside a Firestore transaction so concurrent deliveries of the same
+    incident_id cannot both pass deduplication. Returns True if this caller
+    claimed the incident (doc missing or TTL expired), False if another caller
+    already holds an active claim. On Firestore error, logs warning and
+    returns True (graceful degradation per Req 10.1).
     """
     try:
         db = _get_db()
         now = _utcnow()
         doc_ref = db.collection("incidents").document(incident_id)
-        doc_ref.set({
-            "seen_at": now,
-            "ttl_expires_at": now + timedelta(seconds=ttl_seconds),
-        })
+        transaction = db.transaction()
+
+        @firestore.transactional
+        def _claim_in_transaction(txn) -> bool:
+            snap = doc_ref.get(transaction=txn)
+            if getattr(snap, "exists", False):
+                data = snap.to_dict()
+                if isinstance(data, dict):
+                    ttl_expires_at = data.get("ttl_expires_at")
+                    if ttl_expires_at is None or now <= ttl_expires_at:
+                        return False
+            txn.set(
+                doc_ref,
+                {
+                    "seen_at": now,
+                    "ttl_expires_at": now + timedelta(seconds=ttl_seconds),
+                },
+            )
+            return True
+
+        return bool(_claim_in_transaction(transaction))
     except Exception as exc:
         log.warning(
             "event=firestore_unavailable operation=mark_seen error=%s",
             str(exc),
             exc_info=True,
         )
+        return True
 
 
 def unmark_seen(incident_id: str) -> None:

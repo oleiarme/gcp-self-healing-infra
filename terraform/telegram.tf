@@ -128,16 +128,33 @@ resource "google_storage_bucket_object" "telegram_fn" {
   source = data.archive_file.telegram_fn[0].output_path
 }
 
+# --- Dedicated least-privilege Service Account for telegram_alert ---
+
+resource "google_service_account" "telegram_alert" {
+  count        = local.telegram_enabled ? 1 : 0
+  account_id   = "n8n-telegram-alert"
+  display_name = "n8n Telegram alert forwarder"
+  description  = "Least-privilege SA for the n8n-telegram-alert Gen1 Cloud Function."
+}
+
+resource "google_project_iam_member" "telegram_alert_log_writer" {
+  count   = local.telegram_enabled ? 1 : 0
+  project = var.project_id
+  role    = "roles/logging.logWriter"
+  member  = "serviceAccount:${google_service_account.telegram_alert[0].email}"
+}
+
 # --- Cloud Function Gen1 (lighter than Gen2, no Eventarc/Cloud Run) ---
 
 # checkov:skip=CKV_GCP_124: Function is Pub/Sub-triggered (event_trigger), not HTTP-invoked; ingress_settings is irrelevant
 resource "google_cloudfunctions_function" "telegram_alert" {
-  count            = local.telegram_enabled ? 1 : 0
-  name             = "n8n-telegram-alert"
-  description      = "Forward Cloud Monitoring alerts to Telegram"
-  runtime          = "python312"
-  region           = var.region
-  ingress_settings = "ALLOW_INTERNAL_ONLY"
+  count                 = local.telegram_enabled ? 1 : 0
+  name                  = "n8n-telegram-alert"
+  description           = "Forward Cloud Monitoring alerts to Telegram"
+  runtime               = "python312"
+  region                = var.region
+  ingress_settings      = "ALLOW_INTERNAL_ONLY"
+  service_account_email = google_service_account.telegram_alert[0].email
 
   available_memory_mb   = 128
   timeout               = 30
@@ -172,6 +189,7 @@ resource "google_cloudfunctions_function" "telegram_alert" {
     google_project_service.cloudfunctions,
     google_project_service.cloudbuild,
     google_project_service.pubsub,
+    google_project_iam_member.telegram_alert_log_writer,
     google_secret_manager_secret_iam_member.telegram_token_accessor,
     google_secret_manager_secret_version.telegram_bot_token_v,
   ]
@@ -195,13 +213,11 @@ resource "google_secret_manager_secret_version" "telegram_bot_token_v" {
   secret_data = var.telegram_bot_token
 }
 
-# Cloud Functions default SA needs secretAccessor to read the token at
-# runtime. The default SA is PROJECT_ID@appspot.gserviceaccount.com.
+# Grant only the dedicated telegram_alert SA access to the bot token
+# (replaces the over-privileged default @appspot.gserviceaccount.com SA).
 resource "google_secret_manager_secret_iam_member" "telegram_token_accessor" {
   count     = local.telegram_enabled ? 1 : 0
   secret_id = google_secret_manager_secret.telegram_bot_token[0].id
   role      = "roles/secretmanager.secretAccessor"
-  member    = "serviceAccount:${var.project_id}@appspot.gserviceaccount.com"
-
-  depends_on = [google_project_service.cloudfunctions]
+  member    = "serviceAccount:${google_service_account.telegram_alert[0].email}"
 }

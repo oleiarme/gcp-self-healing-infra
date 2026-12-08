@@ -610,3 +610,42 @@ def test_timeout_cancels_late_llm_call():
 
     assert "[timeout]" in diag.hypothesis
     assert not llm_called.is_set()
+
+
+def test_atomic_mark_seen_rejects_concurrent_claim_and_main_returns_duplicate():
+    from sre_agent import main
+    from sre_agent.store import mark_seen
+
+    now = datetime(2026, 12, 1, 10, 0, tzinfo=timezone.utc)
+    mock_db = MagicMock()
+    mock_doc_ref = MagicMock()
+    existing_snap = MagicMock()
+    existing_snap.exists = True
+    existing_snap.to_dict.return_value = {
+        "seen_at": now - timedelta(seconds=5),
+        "ttl_expires_at": now + timedelta(seconds=3595),
+    }
+    mock_doc_ref.get.return_value = existing_snap
+    mock_db.collection.return_value.document.return_value = mock_doc_ref
+    mock_txn = MagicMock()
+    mock_db.transaction.return_value = mock_txn
+
+    with patch("sre_agent.store._get_db", return_value=mock_db), \
+         patch("sre_agent.store._utcnow", return_value=now), \
+         patch("sre_agent.store.firestore.transactional", lambda fn: fn):
+        assert mark_seen("inc-race-1", ttl_seconds=3600) is False
+        mock_txn.set.assert_not_called()
+
+    # In main.py, mark_seen returning False returns "duplicate" before suppression/LLM.
+    inc = _incident(incident_id="inc-race-1")
+    with patch("sre_agent.main.settings") as s, \
+         patch("sre_agent.main.parse_alert", return_value=inc), \
+         patch("sre_agent.main.is_duplicate", return_value=False), \
+         patch("sre_agent.main.mark_seen", return_value=False), \
+         patch("sre_agent.main.find_or_create_incident_window") as mock_corr:
+        s.enabled = True
+        s.dedup_ttl_seconds = 3600
+        ev = MagicMock()
+        ev.data = {"message": {"data": ""}}
+        assert main.sre_agent(ev) == "duplicate"
+        mock_corr.assert_not_called()
