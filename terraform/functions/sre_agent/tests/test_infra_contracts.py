@@ -350,3 +350,21 @@ def test_log_metric_container_names_exist_in_compose():
     cos_names = set(re.findall(r'jsonPayload\."cos\.googleapis\.com/container_name"\s*=\s*"n8n-([^"]+)-1"', sre_tf))
     assert cos_names
     assert cos_names <= compose_svcs, f"Unknown COS container names in sre_agent.tf: {cos_names - compose_svcs}"
+
+
+# --- 5. Deploy failure notification ---
+
+
+def test_failed_deploy_notifies_telegram_as_last_step():
+    """A failed apply can leave production half-changed, so a human must know.
+
+    Why: the deploy of 2026-12-08 failed unnoticed and the agent rejected every
+    alert for 4 days. Last step: an earlier position misses later failures.
+    """
+    deploy = _read(ROOT / ".github" / "workflows" / "deploy.yml").replace("\r\n", "\n")
+    last_step = re.split(r"^      - ", deploy, flags=re.M)[-1]
+    assert "uses: ./.github/actions/telegram-notify" in last_step
+    condition = re.search(r"^\s*if:\s*(.+)$", last_step, re.M)
+    assert condition is not None
+    assert "failure()" in condition.group(1) and "cancelled()" in condition.group(1)
+    assert re.search(r"^\s*action:\s*deploy$", last_step, re.M)

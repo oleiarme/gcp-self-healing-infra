@@ -316,3 +316,17 @@ jobs:
             --location="$REGION" --project="$PROJECT" \
             --data='{}' --format="value(name)")
           echo "::notice::First boot on the new template finished — started $STOP_WORKFLOW ($EXECUTION)"
+
+      # A failed or interrupted apply can leave production half-changed: on
+      # 2026-12-08 the sre-agent rejected every alert for 4 days after one
+      # (docs/postmortems/2026-12-08-sre-agent-403.md). Keep this step last.
+      - name: Notify Telegram about a failed deploy
+        if: (failure() || cancelled()) && vars.TELEGRAM_CHAT_ID != ''
+        uses: ./.github/actions/telegram-notify
+        with:
+          bot_token: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          chat_id: ${{ vars.TELEGRAM_CHAT_ID }}
+          thread_id: ${{ vars.TELEGRAM_THREAD_ID }}
+          status: ${{ job.status }}
+          action: deploy
+          trigger: ${{ github.event_name }}
