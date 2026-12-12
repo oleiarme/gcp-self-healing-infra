@@ -238,10 +238,10 @@ gcloud iam service-accounts add-iam-policy-binding "$SA" --project="$PROJECT_ID"
   --member="principalSet://iam.googleapis.com/projects/${PROJECT_NUMBER}/locations/global/workloadIdentityPools/github-pool/attribute.repository/${REPO}"
 
 # Project roles. roles/editor alone is not enough: it cannot set IAM policies,
-# and Terraform creates IAM bindings on the project, secrets, buckets and Pub/Sub topics.
+# and Terraform creates IAM bindings on the project, Cloud Run services, secrets, buckets and Pub/Sub topics.
 # roles/iap.tunnelResourceAccessor is required by app-deploy.yml for IAP SSH.
 for ROLE in roles/editor roles/resourcemanager.projectIamAdmin roles/secretmanager.admin \
-            roles/storage.admin roles/pubsub.admin roles/iap.tunnelResourceAccessor; do
+            roles/storage.admin roles/pubsub.admin roles/run.admin roles/iap.tunnelResourceAccessor; do
   gcloud projects add-iam-policy-binding "$PROJECT_ID" --member="serviceAccount:${SA}" --role="$ROLE"
 done
 
