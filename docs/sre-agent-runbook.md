@@ -47,7 +47,7 @@ When the Gemini API key is compromised, or on a scheduled rotation, update the s
 
 ## Step 3: Troubleshoot Diagnosis Failures
 
-Diagnose the agent if the `sre_agent_health_degraded` alert fires (indicating >5 HTTP 5xx responses in 60 minutes on Cloud Run service `sre-agent`).
+Diagnose the agent if the `sre_agent_health_degraded` alert fires (more than 5 failed Pub/Sub deliveries to `sre-agent` in 60 minutes: HTTP 4xx, 5xx, timeout or unreachable).
 
 * **Owner**: SRE on-call rotation (PagerDuty: sre-primary)
 * **Duration**: 10 minutes

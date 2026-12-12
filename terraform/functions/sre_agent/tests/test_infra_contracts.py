@@ -138,6 +138,27 @@ def test_sre_agent_cloud_function_free_tier_and_security():
     assert "sre_agent_pubsub" not in health_alert
 
 
+def test_sre_agent_health_alert_counts_every_failed_delivery():
+    """The alert must see rejected deliveries, not only agent crashes.
+
+    Why: it counted HTTP 5xx only, so it stayed silent in December 2026 while
+    every delivery was rejected with HTTP 403 (missing roles/run.invoker).
+    Cloud Run documents request_count as excluding unauthorized requests, so
+    the signal must come from the sender (Pub/Sub), for any non-ack result.
+    """
+    tf = _read(TF / "sre_agent.tf")
+    alert = _extract_hcl_block(
+        tf, r'resource\s+"google_monitoring_alert_policy"\s+"sre_agent_health_degraded"'
+    )
+    m = re.search(r'^\s*filter\s*=\s*"(.*)"\s*$', alert, re.M)
+    assert m is not None
+    flt = m.group(1).replace('\\"', '"')
+    assert 'metric.type="pubsub.googleapis.com/subscription/push_request_count"' in flt
+    assert 'metric.labels.response_class!="ack"' in flt
+    # Only the agent's own subscription: telegram_alert has one too.
+    assert "google_cloudfunctions2_function.sre_agent.name" in flt
+
+
 # --- 2. Free Tier, Stateful Disk & COS Image Pinning ---
 
 
