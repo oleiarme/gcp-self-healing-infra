@@ -49,7 +49,7 @@ google_sql_database_instance.main[0]" is what a reviewer can act on.
 <!--
 Required for Red. Optional for Yellow. Skip for Green.
 Write the specific commands a human would run to revert, not a
-generic "git revert". Reference Runbook §5 where applicable.
+generic "git revert". Reference Runbook §7 where applicable.
 -->
 
 ### Notes
