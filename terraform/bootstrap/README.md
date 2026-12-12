@@ -43,7 +43,7 @@ terraform init \
 
 - Versioning **on**. Every state overwrite keeps the superseded object
   as a non-current version. Recovery from a bad apply is a
-  `gsutil cp -v <generation>` one-liner — see Runbook §5.2.
+  `gcloud storage cp` one-liner — see Runbook §7.4.
 - Lifecycle rule: non-current versions deleted after 90 days
   (configurable via `var.versioning_noncurrent_retention_days`). Live
   state is never aged out.

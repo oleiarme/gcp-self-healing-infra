@@ -73,7 +73,7 @@ Production-grade self-healing infrastructure on **GCP Free Tier** that automatic
     While this project is technically dense, here is the bottom line for decision-makers:
 
     - 💰 Zero Cost: Runs entirely on GCP Free Tier ($0/month) vs. $50–200/month for managed n8n or n8n.cloud hosting. Ideal for startups and personal automation.
-    - 🛡️ Reliability by Design: 99.5% SLO (max 3.6h downtime/month). The infrastructure heals itself — no 3am pages for crashed VMs.
+    - 🛡️ Reliability by Design: 99.5% SLO (max ~3.36h downtime per 28d window). The infrastructure heals itself — no 3am pages for crashed VMs.
     - 🔒 Enterprise-Grade Security: Keyless CI/CD (Workload Identity), least-privilege IAM, and secrets never stored in plaintext. Complies with strict audit requirements.
     - ⚡ Fast Recovery: <17 min cold-start recovery, <7 min warm replacment. We measure it, we drill it, we prove it.
     - 📉 Risk Reduction: Prevents "zonal outage" scenarios and offers Point-in-Time Recovery (PITR) for data, turning disasters into minor blips.
@@ -88,7 +88,7 @@ Production-grade self-healing infrastructure on **GCP Free Tier** that automatic
    - Mount persistent disk (`/dev/disk/by-id/google-n8n-data` → `/mnt/disks/data`)
    - Format disk on first boot only (idempotent thereafter)
    - Try Artifact Registry for images, fall back to Docker Hub
-   - Launch Postgres, n8n, cloudflared via `docker run` (no Docker Compose on COS)
+   - Launch Postgres, n8n, cloudflared, and `healthz-sidecar` via `docker compose` (`docker-compose.cos.yml`)
    - Start health server on `:8080`
 5. **Recovery budget**: Cold start ≤ 20 min. Warm app-only update: **5 seconds**.
 
@@ -141,7 +141,7 @@ The workflow will:
 | VM | 1× e2-micro in `us-west1`, `us-central1`, or `us-east1` | ✅ e2-micro in `us-central1` |
 | Disk | 30 GB standard persistent disk | ✅ 20 GB boot + 10 GB data = **30 GB** |
 | Network | 1 GB egress/month to same region | ✅ STANDARD tier, internal traffic |
-| Artifact Registry | 0.5 GB storage | ✅ ~400 MB (2 images) |
+| Artifact Registry | 0.5 GB storage | ✅ ~400 MB (3 pinned images + sidecar) |
 
 > ⚠️ Always keep `target_size = 1` and `max_surge_fixed = 0` in the MIG config. Running two e2-micro instances simultaneously exits Free Tier.
 
@@ -311,7 +311,7 @@ gcloud iam workload-identity-pools providers update-oidc github \
 
 ### Container Image Pinning
 
-Both images are pinned by SHA256 digest in `terraform/variables.tf`. A re-tagged image cannot silently change what runs in production.
+All three container images (`n8n`, `cloudflared`, `postgres`) are pinned by SHA256 digest in `terraform/variables.tf`. A re-tagged image cannot silently change what runs in production.
 
 Digests are refreshed weekly by `.github/workflows/digest-refresh.yml` (Mondays 06:00 UTC) via `crane digest` → `terraform validate` → auto PR.
 
@@ -340,9 +340,9 @@ Digests are refreshed weekly by `.github/workflows/digest-refresh.yml` (Mondays 
 |---|---|---|
 | **Availability** | 99.5% over 28d rolling | External uptime check on `https://<n8n_public_host>/healthz`, 6 probe locations, 60s period |
 | **Recovery time (VM recreate)** | ≤ 40 min | `initial_delay_sec` (2400s) + HC detection + `startup_cos.sh` |
-| **Recovery time (in-place)** | ≤ 5 seconds | `docker stop n8n && docker run ... n8n` |
+| **Recovery time (in-place)** | ≤ 5 seconds | `docker compose up -d --force-recreate n8n` |
 
-**Error budget:** 3.6h downtime/month (0.5%).
+**Error budget:** ~3.36h downtime per 28d window (0.5%).
 
 ### Burn-Rate Alerts
 
@@ -403,32 +403,42 @@ A Cloud Function (`n8n-telegram-alert`) is triggered by Pub/Sub on deploy events
  
 ```
 .
-├── .agents/
-│   ├── agents/                         # Infrastructure, security, deploy reviewers
-│   └── skills/                         # caveman, code-reviewing, security-auditor
 ├── .github/
 │   ├── actions/
 │   │   └── telegram-notify/            # Reusable Telegram notification action
+│   ├── scripts/                        # CI wait helpers (wait-gcp-mig.sh, wait-url.sh)
 │   └── workflows/
 │       ├── deploy.yml                  # Full infra deploy (Terraform apply)
 │       ├── app-deploy.yml              # In-place app update via SSH/IAP (5s)
 │       ├── terraform.yml               # PR validation (fmt/validate/lint/scan)
+│       ├── sre-agent-tests.yml         # Python unit/contract tests for Cloud Functions
+│       ├── tunnel-routes.yml           # Static Cloudflare tunnel route check
 │       ├── digest-refresh.yml          # Weekly image digest auto-update
-│       ├── schedule-vm-start.yml       # Morning VM start (cost optimization)
-│       └── schedule-vm-stop.yml        # Night VM stop fallback (20:00-07:59 Lisbon)
+│       ├── schedule-vm-start.yml       # Fallback morning VM start
+│       └── schedule-vm-stop.yml        # Fallback night VM stop (calls Cloud Workflow)
+├── cloudflare/
+│   └── tunnel-n8n-routes.yaml          # Source of truth for Cloudflare tunnel routes
 ├── scripts/
 │   ├── startup_cos.sh                  # VM bootstrap on COS (disk mount, Docker, n8n)
-│   └── startup.sh                      # Legacy Debian bootstrap (for reference)
+│   ├── docker-compose.cos.yml          # Reference COS compose file (checked by CI)
+│   ├── healthz-sidecar/                # HTTP /healthz & /healthz/deep sidecar
+│   ├── check-tunnel-routes.py          # Static + live Cloudflare route validator
+│   ├── refresh-digests.sh              # Weekly digest resolver (crane)
+│   └── resolve-image-refs.sh           # Image ref resolver for CI workflows
 ├── terraform/
 │   ├── main.tf                         # Core: MIG, disk, AR, network, IAM
 │   ├── variables.tf                    # All input variables
 │   ├── outputs.tf                      # Outputs for debugging and alerting
 │   ├── monitoring.tf                   # Uptime checks, alerts, dashboards
 │   ├── dashboards.tf                   # Cloud Monitoring dashboard
+│   ├── sre_agent.tf                    # SRE auto-diagnostics Cloud Function & alerts
+│   ├── firestore.tf                    # Firestore DB, indexes, and TTL policies
+│   ├── scheduler.tf                    # Cloud Scheduler + Workflows VM start/stop
 │   ├── cloud_sql.tf                    # Optional: Cloud SQL as code
 │   ├── telegram.tf                     # Telegram notification Cloud Function
+│   ├── workflows/                      # Cloud Workflows definitions (vm_nightly_stop)
 │   ├── bootstrap/                      # One-shot: create GCS state bucket
-│   ├── functions/                      # Cloud Function source (Telegram alert)
+│   ├── functions/                      # Cloud Function sources (sre_agent, telegram_alert)
 │   ├── dashboards/                     # Dashboard JSON template
 │   ├── terraform.tfvars.example        # Template for local variables
 │   └── backend.conf.example            # Backend config template
@@ -437,9 +447,9 @@ A Cloud Function (`n8n-telegram-alert`) is triggered by Pub/Sub on deploy events
 │   ├── error-budget-policy.md
 │   ├── oncall.md
 │   ├── security-architecture.md
+│   ├── sre-agent-runbook.md
 │   ├── drills/
 │   └── postmortems/
-├── CLAUDE.md                           # AI assistant constitution (caveman mode)
 ├── Runbook.md                          # Incident playbook
 └── README.md
 ```

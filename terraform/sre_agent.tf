@@ -187,6 +187,10 @@ resource "google_secret_manager_secret" "sre_llm_key" {
       replicas { location = var.region }
     }
   }
+
+  lifecycle {
+    prevent_destroy = true
+  }
 }
 
 resource "google_secret_manager_secret_version" "sre_llm_key_v" {

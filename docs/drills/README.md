@@ -12,9 +12,9 @@ muscle memory and the Runbook's claims are backed by recent evidence.
 | Drill | Target | Cadence |
 |---|---|---|
 | [`vm-kill-drill.sh`](vm-kill-drill.sh) | regional MIG autohealing on VM loss | **quarterly** (first Monday of each quarter) |
-| Cloud SQL PITR restore | `Runbook §5.1` | **annual** (or after any Cloud SQL version upgrade) |
-| Terraform state rollback | `Runbook §5.2` | **annual** (dry-run only; rollback executed only during real incident) |
-| Secret version restore | `Runbook §5.3` | **opportunistic** — bundled with every scheduled secret rotation |
+| Postgres / Cloud SQL restore | `Runbook §7.2` | **annual** (or after any DB version upgrade) |
+| Terraform state rollback | `Runbook §7.4` | **annual** (dry-run only; rollback executed only during real incident) |
+| Secret version restore | `Runbook §7.5` | **opportunistic** — bundled with every scheduled secret rotation |
 
 Quarterly is tight enough to catch silent regressions (e.g. a startup
 script change that balloons boot time, a MIG policy drift) before the
@@ -44,8 +44,7 @@ a production incident.
 
 Every drill script writes:
 
-* A **markdown row** for `README §Reliability Evidence`. Paste it in
-  verbatim; the table is append-only.
+* A **markdown summary** suitable for a PR/incident log.
 * A **structured log line** (stderr) per 15-second poll tick so you
   can reconstruct the timeline after the fact if it went badly.
 * A **non-zero exit code** on failure, broken out by which SLI missed
