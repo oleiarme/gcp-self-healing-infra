@@ -2,7 +2,7 @@
 
 Incident playbook for n8n on GCP (Regional MIG + Stateful Disk). Each scenario covers: symptoms, diagnosis, resolution, and post-mortem trigger.
 
-**SLO:** 99.5% availability / 28d rolling. Error budget: 3.6h downtime/month.
+**SLO:** 99.5% availability / 28d rolling. Error budget: ~3.36h downtime per 28d window.
 If downtime exceeds budget → start post-mortem within 48h.
 
 **Architecture context:** n8n runs in Docker on a single `e2-micro` VM managed by a Regional MIG (`n8n-mig`). Postgres data lives on a persistent disk (`google-n8n-data`, `pd-standard`, `us-central1-a`) that **survives VM recreation**. The VM is replaced, not the disk.
@@ -199,9 +199,9 @@ Push to GitHub → deploy.yml applies the change.
 
 If the VM keeps getting killed by MIG before startup completes:
 ```bash
-# Check current initial_delay_sec
-grep initial_delay_sec terraform/main.tf
-# Should be 1800 (30 min). If less, increase it and push.
+# Check current vm_boot_grace_seconds / initial_delay_sec
+grep -E "vm_boot_grace_seconds|initial_delay_sec" terraform/main.tf
+# Should be 2400 (40 min).
 ```
 
 ---
@@ -464,7 +464,7 @@ gcloud compute disks describe google-n8n-data \
 
 # Expected output:
 # "status": "READY"
-# "sizeGb": "5"
+# "sizeGb": "10"
 ```
 
 To check data is intact after VM restart:

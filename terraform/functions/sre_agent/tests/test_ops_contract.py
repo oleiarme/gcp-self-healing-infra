@@ -96,6 +96,15 @@ def test_sidecar_falls_back_to_process_start_without_proc_uptime():
     assert module.START_TIME == pytest.approx(100_000.0)
 
 
+def test_startup_cos_inline_sidecar_matches_source():
+    """Fallback healthz_server.py in startup_cos.sh must stay in sync with scripts/healthz-sidecar/."""
+    canonical = _read(ROOT, "scripts", "healthz-sidecar", "healthz_server.py").strip()
+    startup = _read(ROOT, "scripts", "startup_cos.sh")
+    m = re.search(r'healthz_server\.py"\r?\n(.*?)\r?\nEOF', startup, re.S)
+    assert m is not None, "inline healthz_server.py heredoc not found in startup_cos.sh"
+    assert m.group(1).strip() == canonical
+
+
 # --- Log metrics ---
 
 

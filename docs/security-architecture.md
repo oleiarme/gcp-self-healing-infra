@@ -40,7 +40,7 @@ Unlike availability incidents (see `Runbook.md`), security incidents require iso
    echo -n "NEW_TOKEN" | gcloud secrets versions add n8n-cf-token --data-file=- --project="$PROJECT_ID"
    ```
    Also update GitHub Secret `TF_VAR_CF_TUNNEL_TOKEN`.
-3. **Redeploy:** Force MIG recreation (`Runbook.md` §5). Old token becomes invalid immediately.
+3. **Redeploy:** Force MIG recreation (`Runbook.md` §6). Old token becomes invalid immediately.
 
 ### 2. Suspected n8n Compromise (RCE)
 1. **Isolate:** `gcloud compute instance-groups managed abandon-instances n8n-mig --instances=<name> --region=us-central1 --project="$PROJECT_ID"` (removes from MIG so it stops auto-healing while staying available for forensics).
