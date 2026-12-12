@@ -16,10 +16,10 @@ inputs:
     description: "Job status (success/failure/cancelled)"
     required: true
   action:
-    description: "Action performed (start/stop)"
+    description: "Action performed (start/stop/deploy)"
     required: true
   trigger:
-    description: "Trigger source (schedule/workflow_dispatch)"
+    description: "Trigger source (schedule/workflow_dispatch/push)"
     required: true
 
 runs:
@@ -40,12 +40,21 @@ runs:
 
         STATUS="$TG_STATUS"
         ACTION="$TG_ACTION"
+        TITLE="n8n VM Schedule"
+        RUN_URL="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
 
         if [ "$ACTION" = "start" ]; then
           if [ "$STATUS" = "success" ]; then
             EMOJI="🟢"; TEXT="VM started and healthy"
           else
             EMOJI="🔴"; TEXT="VM start FAILED — check Actions log"
+          fi
+        elif [ "$ACTION" = "deploy" ]; then
+          TITLE="n8n Infrastructure Deploy"
+          if [ "$STATUS" = "success" ]; then
+            EMOJI="🟢"; TEXT="Deploy finished"
+          else
+            EMOJI="🔴"; TEXT="Deploy FAILED — production may be half-changed until a later deploy succeeds"
           fi
         else
           if [ "$STATUS" = "success" ]; then
@@ -55,11 +64,12 @@ runs:
           fi
         fi
 
-        MESSAGE="${EMOJI} <b>n8n VM Schedule</b>
+        MESSAGE="${EMOJI} <b>${TITLE}</b>
         ${TEXT}
         Action: ${ACTION}
         Status: ${STATUS}
-        Trigger: ${TG_TRIGGER}"
+        Trigger: ${TG_TRIGGER}
+        Log: ${RUN_URL}"
 
         PAYLOAD=$(jq -n \
           --arg chat_id "$TG_CHAT_ID" \

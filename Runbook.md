@@ -649,8 +649,22 @@ gcloud logging read \
 | Kill-switch active | Cloud Function logs show status `disabled` on invocation | Verify if `SRE_AGENT_ENABLED` env variable is set to `false`. Set to `true` to enable. |
 | Daily LLM limit reached | Telegram message prefixed with `[daily LLM limit]`; log `event=llm_daily_limit` | Expected: only the first incident of the UTC day gets an LLM diagnosis (`LLM_MAX_DIAGNOSES_PER_DAY`). |
 | Agent returns HTTP 500, Pub/Sub keeps redelivering | `sre-agent` request log full of `500`; traceback in stdout | Read the traceback (`severity>=ERROR`). Payload-format bugs: compare with the [notification schema](https://cloud.google.com/monitoring/support/notification-options) and `tests/fixtures_cloud_monitoring.py`. See post-mortem 2026-11-30. |
+| Agent returns HTTP 403 on every delivery | `sre-agent` request log full of `403`, no `event=invocation` | The trigger account `sre-agent-invoker` lacks `roles/run.invoker` on the service; usually a deploy stopped half-applied. Check: `gcloud run services get-iam-policy sre-agent --region=$REGION --project=$PROJECT_ID`. Fix the deploy error, re-run the deploy, then send a test alert (below). See post-mortem 2026-12-08. |
 | Every alert logged as `bad_payload` | log `event=bad_payload` for real alerts | The alert policy has no `user_labels.sre_kind`, or its value is not a `KIND_HANDLERS` key (`alerts.py`). |
 | `/healthz/deep` 404 `Cannot GET` from outside | uptime check "n8n /healthz/deep" at 0 % | Cloudflare tunnel `n8n` → Routes must match [`cloudflare/tunnel-n8n-routes.yaml`](cloudflare/tunnel-n8n-routes.yaml): `^/healthz/deep$` → `http://healthz-sidecar:8080` **above** the catch-all `http://n8n:5678`. Routes are edited by hand in the dashboard; keep the file in sync. Check from outside: `python scripts/check-tunnel-routes.py --live`. |
+
+### Send a Test Alert
+
+Run this after any change to the agent, its trigger or its IAM. It sends a real Telegram message and can use the one LLM diagnosis of the UTC day. Ignore the diagnosis text: the incident is not real.
+
+```bash
+ID="TEST-manual-$(date +%s)"
+gcloud pubsub topics publish sre-incidents --project=$PROJECT_ID --message="{\"incident\":{\"incident_id\":\"$ID\",\"policy_name\":\"TEST manual check\",\"policy_user_labels\":{\"sre_kind\":\"vm_cpu_high\"},\"severity\":\"Warning\",\"state\":\"open\",\"started_at\":$(date +%s),\"summary\":\"TEST: not a real incident\"}}"
+
+# After about 1 minute: expect status 200, and the message with this ID in Telegram
+gcloud logging read 'resource.type="cloud_run_revision" AND resource.labels.service_name="sre-agent" AND httpRequest.status>0' \
+  --project=$PROJECT_ID --freshness=10m --limit=3 --format="value(timestamp,httpRequest.status)"
+```
 
 ### Resolution
 
