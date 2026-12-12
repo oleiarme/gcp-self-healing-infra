@@ -6,7 +6,7 @@
 # the private IP through `var.db_host`. That made three promises in the
 # Runbook unenforceable by IaC:
 #
-#   * PITR retention      — Runbook §5.1 states "7 day PITR". Nothing in
+#   * PITR retention      — the Runbook stated "7 day PITR". Nothing in
 #                           code actually set `point_in_time_recovery_enabled`
 #                           or retention. Operators had to trust the
 #                           console.
@@ -64,7 +64,7 @@
 #   4. `terraform apply`. Settings changes are applied live; expect a
 #      ~30-60s connectivity blip when database_flags are updated.
 #
-# Full procedure with rollback steps: Runbook §5.6 Cloud SQL adoption.
+# The steps above are the full procedure; the Runbook has no section for it.
 #
 # ---
 # NETWORKING ASSUMPTION
@@ -153,8 +153,8 @@ resource "google_sql_database_instance" "main" {
     # IP configuration mirrors the out-of-band baseline:
     # private IP only, no public endpoint. If the operator has not yet
     # peered the VPC with servicenetworking.googleapis.com, this field
-    # will fail at apply; run the peering step first (documented in
-    # Runbook §5.6).
+    # will fail at apply; run the peering step first (see
+    # NETWORKING ASSUMPTION at the top of this file).
     ip_configuration {
       ipv4_enabled    = false
       private_network = var.cloud_sql_private_network
@@ -217,7 +217,7 @@ resource "google_sql_user" "n8n" {
   project  = var.project_id
 
   # Don't flap the password if it's been rotated in Secret Manager
-  # out-of-band; rotation flow is documented in Runbook §5.3.
+  # out-of-band; rotation flow is documented in Runbook §5.
   lifecycle {
     ignore_changes = [password]
   }

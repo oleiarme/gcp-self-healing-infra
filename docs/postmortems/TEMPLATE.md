@@ -3,7 +3,7 @@
 > **Trigger matrix:** a post-mortem is required within 48h for any P1,
 > whenever the 28d error budget is consumed beyond 50 %, if the MIG
 > recreates the VM more than 3× in a month, or on any repeat of the same
-> root cause within 30 days. See `Runbook.md` §6.3 for the full matrix.
+> root cause within 30 days. See `Runbook.md` §9.3 for the full matrix.
 >
 > Blameless by convention — we describe what the system did, not who made
 > a mistake. Hindsight wording ("should have known") is out.
