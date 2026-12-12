@@ -38,7 +38,7 @@
 # where the bootstrap itself becomes something that needs its own
 # bootstrap.
 #
-# Full procedure including rollback: Runbook §5.2 State bucket restore.
+# Full procedure including rollback: Runbook §7.4 Terraform State Rollback.
 
 terraform {
   required_version = ">= 1.0"
