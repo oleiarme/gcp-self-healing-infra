@@ -850,22 +850,28 @@ resource "google_logging_metric" "sre_agent_compute_api_calls" {
   }
 }
 
-# Meta-alert: SRE agent health degraded (HTTP 5xx > 5 in 60 min)
+# Meta-alert: SRE agent health degraded (failed deliveries > 5 in 60 min)
 #
-# Counts failed deliveries from the Cloud Run request metric, not a log
-# event: the old condition counted event="diagnosis_failed", which no code
+# Counts failed deliveries on the sender side (Pub/Sub push metric), not a
+# log event: the old condition counted event="diagnosis_failed", which no code
 # writes, so it never fired while the agent returned 500 for 30 days
 # (docs/postmortems/2026-11-30-sre-agent-silent.md). One broken message
 # gives 10+ failed redeliveries per hour, so the threshold trips fast.
+#
+# Not run.googleapis.com/request_count: filtered on 5xx it missed the HTTP 403
+# outage of 2026-12-08, and Google documents it as excluding unauthorized
+# requests. response_class!="ack" covers 4xx, 5xx, timeouts and unreachable.
+# Eventarc names the subscription eventarc-<region>-<function>-<id>-sub-<n>;
+# the ids change when the trigger is recreated, so match the prefix only.
 resource "google_monitoring_alert_policy" "sre_agent_health_degraded" {
-  display_name = "SRE agent health degraded (HTTP 5xx)"
+  display_name = "SRE agent health degraded (failed deliveries)"
   combiner     = "OR"
   severity     = "WARNING"
 
   conditions {
-    display_name = "sre-agent HTTP 5xx > 5 in 60 min"
+    display_name = "sre-agent failed deliveries > 5 in 60 min"
     condition_threshold {
-      filter          = "metric.type=\"run.googleapis.com/request_count\" resource.type=\"cloud_run_revision\" resource.labels.service_name=\"${google_cloudfunctions2_function.sre_agent.name}\" metric.labels.response_code_class=\"5xx\""
+      filter          = "metric.type=\"pubsub.googleapis.com/subscription/push_request_count\" resource.type=\"pubsub_subscription\" resource.labels.subscription_id=starts_with(\"eventarc-${var.region}-${google_cloudfunctions2_function.sre_agent.name}-\") metric.labels.response_class!=\"ack\""
       comparison      = "COMPARISON_GT"
       threshold_value = 5
       duration        = "0s"
@@ -889,7 +895,7 @@ resource "google_monitoring_alert_policy" "sre_agent_health_degraded" {
   }
 
   documentation {
-    content   = "sre-agent answered HTTP 5xx more than 5 times in the last hour; Pub/Sub keeps redelivering the failing message for 24 h. Read the traceback: Logs Explorer, `resource.labels.service_name=\"sre-agent\" severity>=ERROR`. Runbook §10."
+    content   = "Pub/Sub failed to deliver to sre-agent more than 5 times in the last hour; it keeps redelivering for 24 h, then the alerts are lost. Logs Explorer: `resource.labels.service_name=\"sre-agent\" httpRequest.status>=400`. HTTP 403: `sre-agent-invoker` lacks `roles/run.invoker` on the service (check the last deploy). HTTP 5xx: read the traceback, `severity>=ERROR`. Runbook §10."
     mime_type = "text/markdown"
   }
 }

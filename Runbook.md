@@ -605,7 +605,7 @@ Incident playbook for the SRE auto-diagnostics Cloud Function (`sre-agent`).
 ---
 
 ### Symptoms
-- Alert policy `SRE agent health degraded (HTTP 5xx)` is triggered in Cloud Monitoring
+- Alert policy `SRE agent health degraded (failed deliveries)` is triggered in Cloud Monitoring
 - Telegram alerts are missing or silent when Cloud Monitoring alert policies fire
 - Telegram alerts show prefix `[budget exhausted]` or `[llm down: <reason>]`
 
