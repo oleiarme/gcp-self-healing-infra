@@ -691,6 +691,13 @@ resource "google_monitoring_uptime_check_config" "n8n_deep" {
       host       = var.n8n_public_host
     }
   }
+
+  # Match cloudflare/tunnel-n8n-routes.yaml: a misrouted tunnel returning HTTP
+  # 200 HTML from n8n instead of sidecar JSON must fail this check.
+  content_matchers {
+    content = "\"checks\""
+    matcher = "CONTAINS_STRING"
+  }
 }
 
 # ==========================================
