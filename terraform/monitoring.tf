@@ -656,3 +656,49 @@ resource "google_monitoring_alert_policy" "uptime_latency_high" {
   }
 }
 
+# ------------------------------------------------------------
+# VM RAM pressure warning (early signal before kernel OOM kill)
+# ------------------------------------------------------------
+# scripts/startup_cos.sh (n8n-monitor.sh) publishes this metric every 60s.
+# Live 24h baseline (2026-12-19, n=677): min 46.4%, avg 61.2%, max 85.1%.
+resource "google_monitoring_alert_policy" "vm_ram_high" {
+  display_name = "n8n VM RAM > 90% for 5m"
+  severity     = "WARNING"
+  combiner     = "OR"
+
+  user_labels = {
+    nightly_snooze = "fast"
+    runbook        = "gcp-self-healing-infra-runbook-md"
+    scope          = "memory"
+  }
+
+  conditions {
+    display_name = "ram_utilization > 90% for 5m"
+    condition_threshold {
+      filter          = "metric.type=\"custom.googleapis.com/vm/memory/ram_utilization\" resource.type=\"gce_instance\""
+      comparison      = "COMPARISON_GT"
+      threshold_value = 90
+      duration        = "300s"
+      aggregations {
+        alignment_period     = "60s"
+        per_series_aligner   = "ALIGN_MEAN"
+        cross_series_reducer = "REDUCE_MAX"
+      }
+      trigger {
+        count = 1
+      }
+    }
+  }
+
+  notification_channels = local.all_notification_channels
+
+  alert_strategy {
+    auto_close = "1800s"
+  }
+
+  documentation {
+    content   = "VM RAM utilization stayed above 90% for 5 minutes (normal e2-micro peak is ~85%). Check `docker stats` and recent n8n executions before the kernel OOM killer triggers. ${local.runbook_url_md} §3."
+    mime_type = "text/markdown"
+  }
+}
+

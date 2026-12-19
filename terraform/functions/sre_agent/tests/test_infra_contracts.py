@@ -420,3 +420,28 @@ def test_app_deploy_hardening_invariants():
     assert '"$ACTION" = "app-deploy"' in action
 
 
+def test_telegram_health_alert_email_only_cf_lifecycle_and_ram_alert():
+    tg_tf = _read(TF / "telegram.tf")
+    sre_tf = _read(TF / "sre_agent.tf")
+    mon_tf = _read(TF / "monitoring.tf")
+
+    topic = _extract_hcl_block(tg_tf, r'resource\s+"google_pubsub_topic"\s+"alerts"')
+    assert re.search(r'message_retention_duration\s*=\s*"86400s"', topic)
+
+    tg_health = _extract_hcl_block(
+        tg_tf, r'resource\s+"google_monitoring_alert_policy"\s+"telegram_alert_health_degraded"'
+    )
+    assert "google_monitoring_notification_channel.email.id" in tg_health
+    assert "all_notification_channels" not in tg_health
+    assert "status!=\\\"ok\\\"" in tg_health
+
+    cf_bucket = _extract_hcl_block(sre_tf, r'resource\s+"google_storage_bucket"\s+"cloudflare_logs"')
+    assert 'with_state                 = "ARCHIVED"' in cf_bucket
+    assert "days_since_noncurrent_time = 30" in cf_bucket
+
+    ram_alert = _extract_hcl_block(mon_tf, r'resource\s+"google_monitoring_alert_policy"\s+"vm_ram_high"')
+    assert "custom.googleapis.com/vm/memory/ram_utilization" in ram_alert
+    assert "threshold_value = 90" in ram_alert
+    assert 'nightly_snooze = "fast"' in ram_alert
+
+
