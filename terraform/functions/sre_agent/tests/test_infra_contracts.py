@@ -368,3 +368,80 @@ def test_failed_deploy_notifies_telegram_as_last_step():
     assert condition is not None
     assert "failure()" in condition.group(1) and "cancelled()" in condition.group(1)
     assert re.search(r"^\s*action:\s*deploy$", last_step, re.M)
+
+
+# --- 6. Backup dead-man's switch, deep uptime matcher & prompt paths ---
+
+
+def test_backup_absent_alert_and_deep_uptime_matcher():
+    mon_tf = _read(TF / "monitoring.tf")
+    sre_tf = _read(TF / "sre_agent.tf")
+    startup = _read(SCRIPTS / "startup_cos.sh")
+
+    # backup_ok log metric must match what n8n-backup.sh actually writes.
+    assert 'log_result INFO "n8n backup ok:' in startup
+    metric = _extract_hcl_block(mon_tf, r'resource\s+"google_logging_metric"\s+"n8n_backup_ok"')
+    assert 'textPayload:\\"n8n backup ok:\\"' in metric
+
+    absent = _extract_hcl_block(mon_tf, r'resource\s+"google_monitoring_alert_policy"\s+"backup_absent"')
+    assert "condition_prometheus_query_language" in absent
+    assert "logging_googleapis_com:user_n8n_backup_ok" in absent
+    assert 'duration                  = "14400s"' in absent
+
+    deep_check = _extract_hcl_block(sre_tf, r'resource\s+"google_monitoring_uptime_check_config"\s+"n8n_deep"')
+    assert "content_matchers" in deep_check
+    assert '\\"checks\\"' in deep_check
+
+
+def test_prompts_reference_cos_mount_path():
+    prompts = _read(FUNCTIONS / "sre_agent" / "prompts.py")
+    assert "/mnt/disks/n8n-data" in prompts
+    assert "/mnt/data" not in prompts
+
+
+def test_app_deploy_hardening_invariants():
+    """In-place deploys must fail on AR mirror error, wait 420s, roll back .env, and notify on failure."""
+    wf = _read(ROOT / ".github" / "workflows" / "app-deploy.yml").replace("\r\n", "\n")
+    assert "continue-on-error: true" not in wf
+    assert "for i in {1..84}; do" in wf
+    assert "sleep 5" in wf
+    assert "http://127.0.0.1:2000/ready" in wf
+    assert 'cp -p "$ENV_BACKUP" "$ENV_FILE"' in wf
+    assert "rollback" in wf
+
+    last_step = re.split(r"^      - ", wf, flags=re.M)[-1]
+    assert "uses: ./.github/actions/telegram-notify" in last_step
+    condition = re.search(r"^\s*if:\s*(.+)$", last_step, re.M)
+    assert condition is not None
+    assert "failure()" in condition.group(1) and "cancelled()" in condition.group(1)
+    assert re.search(r"^\s*action:\s*app-deploy$", last_step, re.M)
+
+    action = _read(ROOT / ".github" / "actions" / "telegram-notify" / "action.yml")
+    assert '"$ACTION" = "app-deploy"' in action
+
+
+def test_telegram_health_alert_email_only_cf_lifecycle_and_ram_alert():
+    tg_tf = _read(TF / "telegram.tf")
+    sre_tf = _read(TF / "sre_agent.tf")
+    mon_tf = _read(TF / "monitoring.tf")
+
+    topic = _extract_hcl_block(tg_tf, r'resource\s+"google_pubsub_topic"\s+"alerts"')
+    assert re.search(r'message_retention_duration\s*=\s*"86400s"', topic)
+
+    tg_health = _extract_hcl_block(
+        tg_tf, r'resource\s+"google_monitoring_alert_policy"\s+"telegram_alert_health_degraded"'
+    )
+    assert "google_monitoring_notification_channel.email.id" in tg_health
+    assert "all_notification_channels" not in tg_health
+    assert "status!=\\\"ok\\\"" in tg_health
+
+    cf_bucket = _extract_hcl_block(sre_tf, r'resource\s+"google_storage_bucket"\s+"cloudflare_logs"')
+    assert 'with_state                 = "ARCHIVED"' in cf_bucket
+    assert "days_since_noncurrent_time = 30" in cf_bucket
+
+    ram_alert = _extract_hcl_block(mon_tf, r'resource\s+"google_monitoring_alert_policy"\s+"vm_ram_high"')
+    assert "custom.googleapis.com/vm/memory/ram_utilization" in ram_alert
+    assert "threshold_value = 90" in ram_alert
+    assert 'nightly_snooze = "fast"' in ram_alert
+
+

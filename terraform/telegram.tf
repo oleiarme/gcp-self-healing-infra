@@ -50,9 +50,10 @@ resource "google_project_service" "pubsub" {
 
 resource "google_pubsub_topic" "alerts" {
   # checkov:skip=CKV_GCP_83: Alert payloads contain no sensitive data; CSEK adds key-management overhead with no security benefit
-  count   = local.telegram_enabled ? 1 : 0
-  name    = "n8n-monitoring-alerts"
-  project = var.project_id
+  count                      = local.telegram_enabled ? 1 : 0
+  name                       = "n8n-monitoring-alerts"
+  project                    = var.project_id
+  message_retention_duration = "86400s" # 1 day retention (matches sre-incidents)
 
   depends_on = [google_project_service.pubsub]
 }
@@ -220,4 +221,48 @@ resource "google_secret_manager_secret_iam_member" "telegram_token_accessor" {
   secret_id = google_secret_manager_secret.telegram_bot_token[0].id
   role      = "roles/secretmanager.secretAccessor"
   member    = "serviceAccount:${google_service_account.telegram_alert[0].email}"
+}
+
+# Meta-alert: n8n-telegram-alert itself is failing (e.g. expired bot token,
+# bad chat ID, or runtime crash). Notify email ONLY — a broken Telegram
+# forwarder cannot deliver its own alert.
+resource "google_monitoring_alert_policy" "telegram_alert_health_degraded" {
+  count        = local.telegram_enabled ? 1 : 0
+  display_name = "Telegram alert forwarder degraded (failed executions)"
+  combiner     = "OR"
+  severity     = "WARNING"
+
+  user_labels = {
+    runbook = "gcp-self-healing-infra-runbook-md"
+    scope   = "observability"
+  }
+
+  conditions {
+    display_name = "n8n-telegram-alert non-ok executions > 3 in 60 min"
+    condition_threshold {
+      filter          = "metric.type=\"cloudfunctions.googleapis.com/function/execution_count\" resource.type=\"cloud_function\" resource.labels.function_name=\"${google_cloudfunctions_function.telegram_alert[0].name}\" metric.labels.status!=\"ok\""
+      comparison      = "COMPARISON_GT"
+      threshold_value = 3
+      duration        = "0s"
+      aggregations {
+        alignment_period     = "3600s"
+        per_series_aligner   = "ALIGN_SUM"
+        cross_series_reducer = "REDUCE_SUM"
+      }
+      trigger {
+        count = 1
+      }
+    }
+  }
+
+  notification_channels = [google_monitoring_notification_channel.email.id]
+
+  alert_strategy {
+    auto_close = "3600s"
+  }
+
+  documentation {
+    content   = "The `n8n-telegram-alert` Cloud Function had more than 3 non-ok executions in the last hour. Human-facing Telegram alerts (including `sre-agent` health) may be silently dropped. Check Cloud Logging for `resource.labels.function_name=\"n8n-telegram-alert\"` and verify `telegram-bot-token` in Secret Manager. ${local.runbook_url_md} §10."
+    mime_type = "text/markdown"
+  }
 }

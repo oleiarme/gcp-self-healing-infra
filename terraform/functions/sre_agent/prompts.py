@@ -106,7 +106,7 @@ for startup errors (DB migration failure, encryption key mismatch, missing env v
 ### PostgreSQL
 - FATAL: password authentication failed → Check pg_hba.conf and DB credentials in Secret Manager. \
 Verify secret version matches what the container expects.
-- PANIC: could not write to file → Disk full. Check `df -h /mnt/data`. \
+- PANIC: could not write to file → Disk full. Check `df -h /mnt/disks/n8n-data`. \
 Data disk is 10 GB pd-standard; may need expansion.
 - deadlock detected → Long-running transactions holding locks. \
 Check: `SELECT * FROM pg_stat_activity WHERE state != 'idle' ORDER BY query_start;`
@@ -122,8 +122,8 @@ Check: `SELECT * FROM pg_stat_activity WHERE state != 'idle' ORDER BY query_star
 content matching instead of severity>=ERROR filters.
 - Container restart without OOM → Check `docker inspect <container>` for exit code. \
 Exit 1 = app error, Exit 137 = OOM kill, Exit 143 = SIGTERM (graceful stop).
-- Logs missing container.name → Verify docker-compose has label `container_name` set \
-and logging driver is `json-file` (not `gcplogs`).\
+- Logs missing container name → COS writes Docker names in \
+`jsonPayload."cos.googleapis.com/container_name"` (`n8n-<service>-1`); verify logging driver is `json-file` (not `gcplogs`).\
 """
 
 

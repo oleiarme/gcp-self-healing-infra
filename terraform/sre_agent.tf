@@ -163,7 +163,19 @@ resource "google_storage_bucket" "cloudflare_logs" {
 
   lifecycle_rule {
     condition {
-      age = 30
+      age        = 30
+      with_state = "LIVE"
+    }
+    action {
+      type = "Delete"
+    }
+  }
+
+  # Without this rule deleted objects stay forever as hidden noncurrent versions.
+  lifecycle_rule {
+    condition {
+      days_since_noncurrent_time = 30
+      with_state                 = "ARCHIVED"
     }
     action {
       type = "Delete"
@@ -298,11 +310,12 @@ resource "google_cloudfunctions2_function" "sre_agent" {
 
       # LLM configuration
       # gemini-1.5-flash-002 was retired by Google on 2025-09-24.
-      LLM_PROVIDER              = "gemini"
-      LLM_MODEL                 = "gemini-3.5-flash-lite"
-      LLM_BUDGET_USD_PER_DAY    = "0.10"
-      LLM_MAX_DIAGNOSES_PER_DAY = "1"
-      LLM_TIMEOUT_SECONDS       = "45"
+      LLM_PROVIDER                         = "gemini"
+      LLM_MODEL                            = "gemini-3.5-flash-lite"
+      LLM_BUDGET_USD_PER_DAY               = "0.10"
+      LLM_MAX_DIAGNOSES_PER_DAY            = "1"
+      LLM_CRITICAL_EXTRA_DIAGNOSES_PER_DAY = "2"
+      LLM_TIMEOUT_SECONDS                  = "45"
 
       # Telegram
       TG_CHAT_ID   = var.telegram_chat_id
@@ -329,6 +342,7 @@ resource "google_cloudfunctions2_function" "sre_agent" {
       CROSS_KIND_CORRELATION_WINDOW_SEC = "180"
 
       # Dedup & correlation store
+      DEDUP_LEASE_SECONDS     = "360"
       DEDUP_TTL_SECONDS       = "3600"
       WINDOW_MAX_OPEN_SECONDS = "1800"
       INSTANCE_CACHE_TTL_SEC  = "60"
@@ -690,6 +704,13 @@ resource "google_monitoring_uptime_check_config" "n8n_deep" {
       project_id = var.project_id
       host       = var.n8n_public_host
     }
+  }
+
+  # Match cloudflare/tunnel-n8n-routes.yaml: a misrouted tunnel returning HTTP
+  # 200 HTML from n8n instead of sidecar JSON must fail this check.
+  content_matchers {
+    content = "\"checks\""
+    matcher = "CONTAINS_STRING"
   }
 }
 

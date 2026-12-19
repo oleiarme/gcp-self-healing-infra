@@ -212,17 +212,13 @@ class TestDedup:
             mock_mark.assert_not_called()
 
     def test_marks_seen_when_not_duplicate(self):
-        """When not duplicate, mark_seen is called with DEDUP_TTL_SECONDS.
-
-        A non-default TTL proves the setting reaches the store: with the
-        store default (3600) silently used, an operator raising the TTL
-        would see no effect.
-        """
+        """When not duplicate, mark_seen takes a short lease and mark_sent takes DEDUP_TTL_SECONDS."""
         incident = _make_incident()
         with patch("sre_agent.main.settings") as mock_settings, \
              patch("sre_agent.main.parse_alert", return_value=incident), \
              patch("sre_agent.main.is_duplicate", return_value=False), \
              patch("sre_agent.main.mark_seen") as mock_mark, \
+             patch("sre_agent.main.mark_sent") as mock_sent, \
              patch("sre_agent.main.vm_facts", facts_for(incident, vm_age=5000)), \
              patch("sre_agent.main.find_or_create_incident_window", return_value=(None, False)), \
              patch("sre_agent.main.gather_context", return_value=([], {})), \
@@ -237,11 +233,13 @@ class TestDedup:
             mock_settings.llm_budget_usd_per_day = 2.0
             mock_settings.llm_max_diagnoses_per_day = 1
             mock_settings.processing_timeout_seconds = 240
+            mock_settings.dedup_lease_seconds = 420
             mock_settings.dedup_ttl_seconds = 7200
             from sre_agent.main import sre_agent
 
             sre_agent(_make_cloud_event())
-            mock_mark.assert_called_once_with(incident.id, ttl_seconds=7200)
+            mock_mark.assert_called_once_with(incident.id, ttl_seconds=420)
+            mock_sent.assert_called_once_with(incident.id, ttl_seconds=7200)
 
 
 class TestSuppression:
@@ -614,6 +612,7 @@ class TestMarkSeenCalledCorrectly:
              patch("sre_agent.main.parse_alert", return_value=incident), \
              patch("sre_agent.main.is_duplicate", return_value=False), \
              patch("sre_agent.main.mark_seen") as mock_mark, \
+             patch("sre_agent.main.mark_sent") as mock_sent, \
              patch("sre_agent.main.vm_facts", facts_for(incident, vm_age=5000)), \
              patch("sre_agent.main.find_or_create_incident_window", return_value=("w-1", False)), \
              patch("sre_agent.main.gather_context", return_value=([], {})), \
@@ -632,6 +631,9 @@ class TestMarkSeenCalledCorrectly:
 
             sre_agent(_make_cloud_event())
             mock_mark.assert_called_once_with(
+                "inc-mark-test", ttl_seconds=mock_settings.dedup_lease_seconds
+            )
+            mock_sent.assert_called_once_with(
                 "inc-mark-test", ttl_seconds=mock_settings.dedup_ttl_seconds
             )
 

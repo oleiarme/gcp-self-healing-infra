@@ -344,6 +344,62 @@ resource "google_monitoring_alert_policy" "backup_critical" {
   }
 }
 
+# Dead-man's switch for the daily backup. backup_critical only fires when
+# n8n-backup.sh runs and reports an error; it stays silent if the timer stops
+# firing, the VM misses 19:30 Lisbon, or the Logging API write fails.
+#
+# GCP caps condition_absent at 23.5h (84600s), which would fire every day on a
+# 24h cron. PromQL caps log-based metric lookback at 25h, so combine a 24h
+# absent_over_time window with a 4h hold duration (28h effective window) —
+# survives normal 24h cadence and Lisbon fall DST (25h gap), yet catches any
+# missed daily backup before the next day's run.
+resource "google_logging_metric" "n8n_backup_ok" {
+  name    = "n8n/backup_ok"
+  project = var.project_id
+  filter = join(" AND ", [
+    "resource.type=\"gce_instance\"",
+    "logName=\"projects/${var.project_id}/logs/n8n_backup\"",
+    "textPayload:\"n8n backup ok:\"",
+  ])
+  metric_descriptor {
+    metric_kind  = "DELTA"
+    value_type   = "INT64"
+    unit         = "1"
+    display_name = "n8n successful backups"
+  }
+}
+
+resource "google_monitoring_alert_policy" "backup_absent" {
+  display_name = "n8n daily backup missing (>28h)"
+  severity     = "WARNING"
+  combiner     = "OR"
+  user_labels = {
+    runbook = "gcp-self-healing-infra-runbook-md"
+    scope   = "backup"
+  }
+
+  conditions {
+    display_name = "no n8n backup ok entry for 28h"
+    condition_prometheus_query_language {
+      query                     = "absent_over_time(logging_googleapis_com:user_n8n_backup_ok{monitored_resource=\"gce_instance\"}[24h])"
+      duration                  = "14400s"
+      evaluation_interval       = "300s"
+      disable_metric_validation = true
+    }
+  }
+
+  notification_channels = local.all_notification_channels
+  alert_strategy {
+    auto_close = "86400s"
+  }
+  documentation {
+    content   = "No `n8n backup ok:` entry appeared in `logs/n8n_backup` for 28 hours (24h lookback + 4h hold). Check `systemctl status n8n-backup.timer n8n-backup.service` and `journalctl -u n8n-backup.service` on the VM, or verify the VM ran at 19:30 Lisbon. ${local.runbook_url_md} §7.1."
+    mime_type = "text/markdown"
+  }
+
+  depends_on = [google_logging_metric.n8n_backup_ok]
+}
+
 # ------------------------------------------------------------
 # Log-ingestion liveness (Phase 4 follow-up)
 # ------------------------------------------------------------
@@ -596,6 +652,52 @@ resource "google_monitoring_alert_policy" "uptime_latency_high" {
 
   documentation {
     content   = "Latency degradation detected (p95 > 2s). This often precedes errors. Investigate before SLO burn. ${local.runbook_url_md} §1."
+    mime_type = "text/markdown"
+  }
+}
+
+# ------------------------------------------------------------
+# VM RAM pressure warning (early signal before kernel OOM kill)
+# ------------------------------------------------------------
+# scripts/startup_cos.sh (n8n-monitor.sh) publishes this metric every 60s.
+# Live 24h baseline (2026-12-19, n=677): min 46.4%, avg 61.2%, max 85.1%.
+resource "google_monitoring_alert_policy" "vm_ram_high" {
+  display_name = "n8n VM RAM > 90% for 5m"
+  severity     = "WARNING"
+  combiner     = "OR"
+
+  user_labels = {
+    nightly_snooze = "fast"
+    runbook        = "gcp-self-healing-infra-runbook-md"
+    scope          = "memory"
+  }
+
+  conditions {
+    display_name = "ram_utilization > 90% for 5m"
+    condition_threshold {
+      filter          = "metric.type=\"custom.googleapis.com/vm/memory/ram_utilization\" resource.type=\"gce_instance\""
+      comparison      = "COMPARISON_GT"
+      threshold_value = 90
+      duration        = "300s"
+      aggregations {
+        alignment_period     = "60s"
+        per_series_aligner   = "ALIGN_MEAN"
+        cross_series_reducer = "REDUCE_MAX"
+      }
+      trigger {
+        count = 1
+      }
+    }
+  }
+
+  notification_channels = local.all_notification_channels
+
+  alert_strategy {
+    auto_close = "1800s"
+  }
+
+  documentation {
+    content   = "VM RAM utilization stayed above 90% for 5 minutes (normal e2-micro peak is ~85%). Check `docker stats` and recent n8n executions before the kernel OOM killer triggers. ${local.runbook_url_md} §3."
     mime_type = "text/markdown"
   }
 }

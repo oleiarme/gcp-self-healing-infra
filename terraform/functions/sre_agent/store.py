@@ -101,7 +101,9 @@ def is_duplicate(incident_id: str) -> bool:
         return False
 
 
-def mark_seen(incident_id: str, ttl_seconds: int = 3600) -> bool:
+def mark_seen(
+    incident_id: str, ttl_seconds: int = 3600, status: str = "in_progress"
+) -> bool:
     """Atomically claim dedup document in Firestore `incidents/{id}`.
 
     Runs inside a Firestore transaction so concurrent deliveries of the same
@@ -129,6 +131,7 @@ def mark_seen(incident_id: str, ttl_seconds: int = 3600) -> bool:
                 doc_ref,
                 {
                     "seen_at": now,
+                    "status": status,
                     "ttl_expires_at": now + timedelta(seconds=ttl_seconds),
                 },
             )
@@ -142,6 +145,33 @@ def mark_seen(incident_id: str, ttl_seconds: int = 3600) -> bool:
             exc_info=True,
         )
         return True
+
+
+def mark_sent(incident_id: str, ttl_seconds: int = 3600) -> None:
+    """Finalize an active dedup lease after the incident is handled.
+
+    Extends `ttl_expires_at` to the full dedup TTL and marks `status="sent"`
+    so Pub/Sub retries after a successful send (or intentional suppression /
+    correlation) are deduplicated while crashed in-progress invocations only
+    block for the short lease window. On Firestore error, logs warning and
+    continues (must not fail delivery).
+    """
+    try:
+        now = _utcnow()
+        _get_db().collection("incidents").document(incident_id).set(
+            {
+                "status": "sent",
+                "sent_at": now,
+                "ttl_expires_at": now + timedelta(seconds=ttl_seconds),
+            },
+            merge=True,
+        )
+    except Exception as exc:
+        log.warning(
+            "event=firestore_unavailable operation=mark_sent error=%s",
+            str(exc),
+            exc_info=True,
+        )
 
 
 def unmark_seen(incident_id: str) -> None:

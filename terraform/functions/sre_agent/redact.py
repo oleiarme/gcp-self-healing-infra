@@ -27,9 +27,21 @@ except ImportError:
 # Order matters: more specific patterns (JWT, Bearer) before generic (email).
 
 SECRET_PATTERNS: list[tuple[re.Pattern[str], str]] = [
+    # PEM private key block (single-line or multiline)
+    (
+        re.compile(
+            r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----"
+        ),
+        "[REDACTED_PRIVATE_KEY]",
+    ),
     # Bearer token: "Bearer <token>" → "Bearer [REDACTED_TOKEN]"
     (
         re.compile(r"(Bearer\s+)\S+", re.IGNORECASE),
+        r"\1[REDACTED_TOKEN]",
+    ),
+    # HTTP Basic Authorization header: "Authorization: Basic <base64>"
+    (
+        re.compile(r"(Authorization\s*:\s*Basic\s+)\S+", re.IGNORECASE),
         r"\1[REDACTED_TOKEN]",
     ),
     # JWT: three base64url segments separated by dots, starting with eyJ
@@ -38,6 +50,31 @@ SECRET_PATTERNS: list[tuple[re.Pattern[str], str]] = [
             r"eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+"
         ),
         "[REDACTED_JWT]",
+    ),
+    # Known provider API keys / bot tokens
+    (
+        re.compile(r"\b\d{8,10}:[A-Za-z0-9_-]{35}\b"),
+        "[REDACTED_TG_TOKEN]",
+    ),
+    (
+        re.compile(r"\bAIza[0-9A-Za-z_-]{35}\b"),
+        "[REDACTED_API_KEY]",
+    ),
+    (
+        re.compile(r"\bsk-(?:proj-)?[A-Za-z0-9_-]{20,}\b"),
+        "[REDACTED_API_KEY]",
+    ),
+    (
+        re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{22,})\b"),
+        "[REDACTED_API_KEY]",
+    ),
+    (
+        re.compile(r"\bxox[baprs]-[A-Za-z0-9-]{10,}\b"),
+        "[REDACTED_API_KEY]",
+    ),
+    (
+        re.compile(r"\bAKIA[0-9A-Z]{16}\b"),
+        "[REDACTED_API_KEY]",
     ),
     # Postgres/PostgreSQL URL: postgres(ql)://user:pass@host/db
     # Match greedily within the authority (no whitespace or '/') up to the last
@@ -50,10 +87,25 @@ SECRET_PATTERNS: list[tuple[re.Pattern[str], str]] = [
         ),
         r"\1[REDACTED_CREDS]\3",
     ),
-    # JSON "password": "..."
+    # Other URLs with embedded credentials (http/https/mysql/redis/mongodb/amqp)
+    (
+        re.compile(
+            r"((?:https?|mysql|redis|mongodb(?:\+srv)?|amqp)://)([^\s/]+)(@)",
+            re.IGNORECASE,
+        ),
+        r"\1[REDACTED_CREDS]\3",
+    ),
+    # JSON "password" / common secret keys: "api_key": "..."
     (
         re.compile(
             r'("password"\s*:\s*)"[^"]*"',
+            re.IGNORECASE,
+        ),
+        r'\1"[REDACTED]"',
+    ),
+    (
+        re.compile(
+            r'("(?:api[_-]?key|client[_-]?secret|access[_-]?token|auth[_-]?token|refresh[_-]?token|tunnel[_-]?token|webhook[_-]?secret|n8n_encryption_key|secret)"\s*:\s*)"[^"]*"',
             re.IGNORECASE,
         ),
         r'\1"[REDACTED]"',
@@ -76,6 +128,28 @@ SECRET_PATTERNS: list[tuple[re.Pattern[str], str]] = [
     (
         re.compile(
             r"(password\s*=\s*)\S+",
+            re.IGNORECASE,
+        ),
+        r"\1[REDACTED]",
+    ),
+    # Other common key=value secrets (double-quoted, single-quoted, or unquoted)
+    (
+        re.compile(
+            r'((?<![A-Za-z_])(?:api[_-]?key|client[_-]?secret|access[_-]?token|auth[_-]?token|refresh[_-]?token|tunnel[_-]?token|webhook[_-]?secret|n8n_encryption_key|token|secret)\s*=\s*)"[^"]*"',
+            re.IGNORECASE,
+        ),
+        r"\1[REDACTED]",
+    ),
+    (
+        re.compile(
+            r"((?<![A-Za-z_])(?:api[_-]?key|client[_-]?secret|access[_-]?token|auth[_-]?token|refresh[_-]?token|tunnel[_-]?token|webhook[_-]?secret|n8n_encryption_key|token|secret)\s*=\s*)'[^']*'",
+            re.IGNORECASE,
+        ),
+        r"\1[REDACTED]",
+    ),
+    (
+        re.compile(
+            r"((?<![A-Za-z_])(?:api[_-]?key|client[_-]?secret|access[_-]?token|auth[_-]?token|refresh[_-]?token|tunnel[_-]?token|webhook[_-]?secret|n8n_encryption_key|token|secret)\s*=\s*)(?!\[REDACTED)\S+",
             re.IGNORECASE,
         ),
         r"\1[REDACTED]",
