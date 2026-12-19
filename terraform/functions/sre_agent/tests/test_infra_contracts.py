@@ -368,3 +368,33 @@ def test_failed_deploy_notifies_telegram_as_last_step():
     assert condition is not None
     assert "failure()" in condition.group(1) and "cancelled()" in condition.group(1)
     assert re.search(r"^\s*action:\s*deploy$", last_step, re.M)
+
+
+# --- 6. Backup dead-man's switch, deep uptime matcher & prompt paths ---
+
+
+def test_backup_absent_alert_and_deep_uptime_matcher():
+    mon_tf = _read(TF / "monitoring.tf")
+    sre_tf = _read(TF / "sre_agent.tf")
+    startup = _read(SCRIPTS / "startup_cos.sh")
+
+    # backup_ok log metric must match what n8n-backup.sh actually writes.
+    assert 'log_result INFO "n8n backup ok:' in startup
+    metric = _extract_hcl_block(mon_tf, r'resource\s+"google_logging_metric"\s+"n8n_backup_ok"')
+    assert 'textPayload:\\"n8n backup ok:\\"' in metric
+
+    absent = _extract_hcl_block(mon_tf, r'resource\s+"google_monitoring_alert_policy"\s+"backup_absent"')
+    assert "condition_prometheus_query_language" in absent
+    assert "logging_googleapis_com:user_n8n_backup_ok" in absent
+    assert 'duration                  = "14400s"' in absent
+
+    deep_check = _extract_hcl_block(sre_tf, r'resource\s+"google_monitoring_uptime_check_config"\s+"n8n_deep"')
+    assert "content_matchers" in deep_check
+    assert '\\"checks\\"' in deep_check
+
+
+def test_prompts_reference_cos_mount_path():
+    prompts = _read(FUNCTIONS / "sre_agent" / "prompts.py")
+    assert "/mnt/disks/n8n-data" in prompts
+    assert "/mnt/data" not in prompts
+

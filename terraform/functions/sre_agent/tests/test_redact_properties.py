@@ -24,15 +24,25 @@ from sre_agent.redact import SECRET_PATTERNS, redact
 _secret_fragments = st.sampled_from([
     "user@example.com",
     "Bearer abc123token",
+    "Authorization: Basic dXNlcjpwYXNz",
     "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2lnbmF0dXJl",
     "postgres://admin:secret@db.host:5432/mydb",
+    "https://admin:secret@api.example.com/webhook",
     "password=SuperSecret123",
     'password="quoted secret"',
+    "api_key=sk_test_12345",
+    '{"access_token": "tok_secret_123"}',
+    "123456789:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghi",
+    "AIzaSyDummyKeyValue1234567890abcdefghij",
+    "-----BEGIN PRIVATE KEY-----\nMIIEvAIBADANBg\n-----END PRIVATE KEY-----",
     "192.168.1.100",
     "[REDACTED_EMAIL]",
     "[REDACTED_TOKEN]",
     "[REDACTED_JWT]",
     "[REDACTED_CREDS]",
+    "[REDACTED_API_KEY]",
+    "[REDACTED_TG_TOKEN]",
+    "[REDACTED_PRIVATE_KEY]",
     "[REDACTED]",
     "[REDACTED_IP]",
     "Bearer [REDACTED_TOKEN]",
@@ -144,7 +154,7 @@ _text_with_multiple_secrets = st.builds(
 # markers and no actual secret material.
 
 _REDACTION_MARKERS = re.compile(
-    r"\[REDACTED(?:_TOKEN|_JWT|_CREDS|_EMAIL|_IP)?\]"
+    r"\[REDACTED(?:_TOKEN|_JWT|_CREDS|_EMAIL|_IP|_API_KEY|_TG_TOKEN|_PRIVATE_KEY)?\]"
 )
 
 
@@ -154,6 +164,10 @@ def _contains_only_redacted_content(pattern: re.Pattern[str], match_text: str) -
     The approach: for each pattern, identify the "secret" capture group and verify
     it consists entirely of known redaction markers.
     """
+    # PEM private key block
+    if "PRIVATE KEY" in pattern.pattern:
+        return match_text == "[REDACTED_PRIVATE_KEY]"
+
     # Bearer pattern: group(0) is "Bearer <token>" — the token part should be placeholder
     if "Bearer" in pattern.pattern:
         # Extract the token part after "Bearer "
@@ -162,21 +176,26 @@ def _contains_only_redacted_content(pattern: re.Pattern[str], match_text: str) -
             return bearer_match.group(1) == "[REDACTED_TOKEN]"
         return False
 
-    # Postgres URL pattern: group(2) is the credentials part
-    if "postgres" in pattern.pattern:
-        pg_match = re.match(
-            r"postgres(?:ql)?://(.+?)@", match_text, re.IGNORECASE
-        )
-        if pg_match:
-            return pg_match.group(1) == "[REDACTED_CREDS]"
+    # HTTP Basic Authorization header
+    if "Basic" in pattern.pattern:
+        basic_match = re.match(r"Authorization\s*:\s*Basic\s+(.+)", match_text, re.IGNORECASE)
+        return basic_match is not None and basic_match.group(1) == "[REDACTED_TOKEN]"
+
+    # Postgres / generic URL pattern: credentials part before '@'
+    if "postgres" in pattern.pattern or "mongodb" in pattern.pattern:
+        url_match = re.match(r"[a-z+]+://(.+?)@", match_text, re.IGNORECASE)
+        if url_match:
+            return url_match.group(1) == "[REDACTED_CREDS]"
         return False
 
-    # Password pattern: the value part should be [REDACTED]
-    if "password" in pattern.pattern:
-        pw_match = re.match(
-            r'password\s*=\s*"?\[REDACTED\]"?', match_text, re.IGNORECASE
+    # JSON / key=value secret patterns: the value part should be [REDACTED]
+    if "password" in pattern.pattern or "api[_-]?key" in pattern.pattern:
+        kv_match = re.match(
+            r'["\']?[A-Za-z0-9_-]+["\']?\s*[=:]\s*"?\[REDACTED\]"?',
+            match_text,
+            re.IGNORECASE,
         )
-        return pw_match is not None
+        return kv_match is not None
 
     # Email pattern: the whole match should be the placeholder
     if "@" in pattern.pattern and "REDACTED_EMAIL" not in pattern.pattern:
@@ -185,6 +204,10 @@ def _contains_only_redacted_content(pattern: re.Pattern[str], match_text: str) -
     # JWT pattern: the whole match should be the placeholder
     if "eyJ" in pattern.pattern:
         return match_text == "[REDACTED_JWT]"
+
+    # Known provider API keys / bot tokens
+    if any(k in pattern.pattern for k in ("AIza", "sk-", "gh[pousr]", "xox", "AKIA", r"\d{8,10}:")):
+        return match_text in ("[REDACTED_API_KEY]", "[REDACTED_TG_TOKEN]")
 
     return False
 

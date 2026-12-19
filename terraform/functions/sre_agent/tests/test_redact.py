@@ -235,3 +235,35 @@ class TestSecretPatternsTable:
     def test_secret_patterns_has_minimum_entries(self):
         # At least: email, bearer, jwt, postgres url, password
         assert len(SECRET_PATTERNS) >= 5
+
+
+class TestRedactExtendedPatterns:
+    """Extended secret patterns added after 2026-12 security review."""
+
+    @pytest.mark.parametrize(
+        ("raw", "secret"),
+        [
+            ("Authorization: Basic dXNlcjpwYXNzMTIz", "dXNlcjpwYXNzMTIz"),
+            ("https://alice:s3cr3t@api.example.com/hook", "s3cr3t"),
+            ("redis://default:rpass@cache:6379/0", "rpass"),
+            ("mongodb+srv://u:mpass@cluster.example.com/db", "mpass"),
+            ("api_key=my_custom_key_123", "my_custom_key_123"),
+            ('{"client_secret": "cs_value_999"}', "cs_value_999"),
+            ("https://example.com/cb?token=tok_abc_123", "tok_abc_123"),
+            ("bot 123456789:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghi failed", "123456789:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghi"),
+            ("key=AIzaSy1234567890abcdefghijklmnopqrstuvw", "AIzaSy1234567890abcdefghijklmnopqrstuvw"),
+            ("openai sk-proj-1234567890abcdefghijklmnop", "sk-proj-1234567890abcdefghijklmnop"),
+            ("github ghp_1234567890abcdefghijklmnopqrstuvwxyz", "ghp_1234567890abcdefghijklmnopqrstuvwxyz"),
+            ("slack xoxb-1234567890-abcdef", "xoxb-1234567890-abcdef"),
+            ("aws AKIAIOSFODNN7EXAMPLE", "AKIAIOSFODNN7EXAMPLE"),
+            ("-----BEGIN PRIVATE KEY-----\nabc123\n-----END PRIVATE KEY-----", "abc123"),
+        ],
+    )
+    def test_extended_secret_removed_and_idempotent(self, raw: str, secret: str):
+        once = redact(raw)
+        assert secret not in once
+        assert redact(once) == once
+
+    def test_benign_token_count_fields_preserved(self):
+        text = "max_tokens=2048 tokens_in=100 tokens_out=50"
+        assert redact(text) == text
