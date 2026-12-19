@@ -16,7 +16,7 @@ inputs:
     description: "Job status (success/failure/cancelled)"
     required: true
   action:
-    description: "Action performed (start/stop/deploy)"
+    description: "Action performed (start/stop/deploy/app-deploy)"
     required: true
   trigger:
     description: "Trigger source (schedule/workflow_dispatch/push)"
@@ -48,6 +48,13 @@ runs:
             EMOJI="🟢"; TEXT="VM started and healthy"
           else
             EMOJI="🔴"; TEXT="VM start FAILED — check Actions log"
+          fi
+        elif [ "$ACTION" = "app-deploy" ]; then
+          TITLE="n8n App Deploy (In-Place)"
+          if [ "$STATUS" = "success" ]; then
+            EMOJI="🟢"; TEXT="App deploy finished"
+          else
+            EMOJI="🔴"; TEXT="App deploy FAILED — check Actions log (rollback attempted if deploy started)"
           fi
         elif [ "$ACTION" = "deploy" ]; then
           TITLE="n8n Infrastructure Deploy"

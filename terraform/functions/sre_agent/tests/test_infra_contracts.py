@@ -398,3 +398,25 @@ def test_prompts_reference_cos_mount_path():
     assert "/mnt/disks/n8n-data" in prompts
     assert "/mnt/data" not in prompts
 
+
+def test_app_deploy_hardening_invariants():
+    """In-place deploys must fail on AR mirror error, wait 420s, roll back .env, and notify on failure."""
+    wf = _read(ROOT / ".github" / "workflows" / "app-deploy.yml").replace("\r\n", "\n")
+    assert "continue-on-error: true" not in wf
+    assert "for i in {1..84}; do" in wf
+    assert "sleep 5" in wf
+    assert "http://127.0.0.1:2000/ready" in wf
+    assert 'cp -p "$ENV_BACKUP" "$ENV_FILE"' in wf
+    assert "rollback" in wf
+
+    last_step = re.split(r"^      - ", wf, flags=re.M)[-1]
+    assert "uses: ./.github/actions/telegram-notify" in last_step
+    condition = re.search(r"^\s*if:\s*(.+)$", last_step, re.M)
+    assert condition is not None
+    assert "failure()" in condition.group(1) and "cancelled()" in condition.group(1)
+    assert re.search(r"^\s*action:\s*app-deploy$", last_step, re.M)
+
+    action = _read(ROOT / ".github" / "actions" / "telegram-notify" / "action.yml")
+    assert '"$ACTION" = "app-deploy"' in action
+
+
