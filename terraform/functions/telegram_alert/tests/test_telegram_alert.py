@@ -207,3 +207,44 @@ def test_send_telegram_retries_transient_5xx_and_falls_back_on_400(monkeypatch):
     assert len(attempts) == 2
     assert "parse_mode" not in attempts[1]
     assert attempts[1]["text"] == "alert & down"
+
+
+def test_send_telegram_ignores_non_numeric_thread_id(monkeypatch):
+    mod = _load_module(monkeypatch, thread_id="not-a-number")
+    captured = {}
+
+    class _FakeResp:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def read(self):
+            return b'{"ok": true}'
+
+    def fake_urlopen(req, timeout=10):
+        captured["body"] = json.loads(req.data.decode())
+        return _FakeResp()
+
+    with patch("urllib.request.urlopen", side_effect=fake_urlopen):
+        mod._send_telegram("hello")
+
+    assert "message_thread_id" not in captured["body"]
+
+
+@pytest.mark.parametrize(
+    "event",
+    [
+        {},
+        {"data": "!!!not-base64!!!"},
+        {"data": base64.b64encode(b"{bad json").decode()},
+        {"data": base64.b64encode(b'["list"]').decode()},
+        {"data": base64.b64encode(b'{"incident": "oops"}').decode()},
+    ],
+)
+def test_handle_pubsub_drops_malformed_payload_without_raising(monkeypatch, event):
+    mod = _load_module(monkeypatch)
+    with patch.object(mod, "_send_telegram") as mock_send:
+        mod.handle_pubsub(event, None)
+    mock_send.assert_not_called()

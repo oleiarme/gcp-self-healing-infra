@@ -1,13 +1,17 @@
 """Cloud Function: forward GCP Monitoring alerts to a Telegram topic."""
 
 import base64
+import binascii
 import json
+import logging
 import os
 import re
 import time
 import urllib.error
 import urllib.request
 from html import escape, unescape
+
+logger = logging.getLogger(__name__)
 
 BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "")
 CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID", "")
@@ -48,7 +52,7 @@ def _post_telegram(
     }
     if parse_mode:
         payload["parse_mode"] = parse_mode
-    if thread_id:
+    if thread_id and thread_id.isdigit():
         payload["message_thread_id"] = int(thread_id)
 
     data = json.dumps(payload).encode()
@@ -163,8 +167,18 @@ def _format_alert(incident: dict) -> str:
 
 def handle_pubsub(event, context):
     """Entry point for Cloud Functions Gen1 Pub/Sub trigger."""
-    raw = base64.b64decode(event["data"]).decode()
-    payload = json.loads(raw)
+    try:
+        raw = base64.b64decode(event["data"]).decode()
+        payload = json.loads(raw)
+    except (KeyError, TypeError, ValueError, binascii.Error) as exc:
+        logger.warning("Dropping malformed Pub/Sub alert payload: %s", exc)
+        return
+    if not isinstance(payload, dict):
+        logger.warning("Dropping non-object Pub/Sub alert payload")
+        return
     incident = payload.get("incident") or {}
+    if not isinstance(incident, dict):
+        logger.warning("Dropping Pub/Sub alert payload with non-object incident")
+        return
     text = _format_alert(incident)
     _send_telegram(text)

@@ -163,7 +163,19 @@ resource "google_storage_bucket" "cloudflare_logs" {
 
   lifecycle_rule {
     condition {
-      age = 30
+      age        = 30
+      with_state = "LIVE"
+    }
+    action {
+      type = "Delete"
+    }
+  }
+
+  # Without this rule deleted objects stay forever as hidden noncurrent versions.
+  lifecycle_rule {
+    condition {
+      days_since_noncurrent_time = 30
+      with_state                 = "ARCHIVED"
     }
     action {
       type = "Delete"
