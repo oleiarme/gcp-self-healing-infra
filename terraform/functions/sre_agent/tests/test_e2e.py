@@ -90,6 +90,7 @@ class TestE2EHappyPath:
         with patch("sre_agent.main.settings") as mock_settings, \
              patch("sre_agent.main.is_duplicate", return_value=False), \
              patch("sre_agent.main.mark_seen") as mock_mark_seen, \
+             patch("sre_agent.main.mark_sent") as mock_mark_sent, \
              patch("sre_agent.main.vm_facts", facts_for(parse_alert(ALERT_PAYLOAD), vm_age=7200)), \
              patch("sre_agent.main.find_or_create_incident_window", return_value=("corr-e2e-001", False)), \
              patch("sre_agent.main.gather_context", return_value=(signals, {"partial": False})) as mock_gather, \
@@ -113,8 +114,11 @@ class TestE2EHappyPath:
             # Verify return value
             assert result == "ok"
 
-            # Verify incident was marked as seen
+            # Verify incident claimed a short lease and finalized to sent after notify
             mock_mark_seen.assert_called_once_with(
+                "inc-e2e-001", ttl_seconds=mock_settings.dedup_lease_seconds
+            )
+            mock_mark_sent.assert_called_once_with(
                 "inc-e2e-001", ttl_seconds=mock_settings.dedup_ttl_seconds
             )
 

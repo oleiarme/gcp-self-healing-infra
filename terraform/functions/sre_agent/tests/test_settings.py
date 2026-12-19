@@ -69,6 +69,11 @@ class TestSettingsDefaults:
         s = self._make_settings()
         assert s.llm_max_diagnoses_per_day == 1
 
+    def test_llm_critical_extra_diagnoses_per_day_default(self):
+        """Critical incidents reserve extra daily LLM slots."""
+        s = self._make_settings()
+        assert s.llm_critical_extra_diagnoses_per_day == 2
+
     def test_llm_provider_default(self):
         """Req 13.1: LLM_PROVIDER defaults to 'gemini'."""
         s = self._make_settings()
@@ -108,6 +113,11 @@ class TestSettingsDefaults:
         """DEDUP_TTL_SECONDS defaults to 3600."""
         s = self._make_settings()
         assert s.dedup_ttl_seconds == 3600
+
+    def test_dedup_lease_seconds_default(self):
+        """DEDUP_LEASE_SECONDS defaults to 360 (> 300s function timeout)."""
+        s = self._make_settings()
+        assert s.dedup_lease_seconds == 360
 
     def test_instance_cache_ttl_sec_default(self):
         """INSTANCE_CACHE_TTL_SEC defaults to 60."""

@@ -51,6 +51,7 @@ try:
         find_or_create_incident_window,
         is_duplicate,
         mark_seen,
+        mark_sent,
         persist_diagnosis,
         persist_diagnosis_skipped,
         today_cost_usd,
@@ -77,6 +78,7 @@ except ImportError:
         find_or_create_incident_window,
         is_duplicate,
         mark_seen,
+        mark_sent,
         persist_diagnosis,
         persist_diagnosis_skipped,
         today_cost_usd,
@@ -197,9 +199,10 @@ def sre_agent(cloud_event: Any) -> str:
     if is_duplicate(incident.id):
         return "duplicate"
 
-    # Atomic claim inside Firestore transaction closes the TOCTOU window
-    # between concurrent Pub/Sub deliveries of the same incident_id.
-    if mark_seen(incident.id, ttl_seconds=settings.dedup_ttl_seconds) is False:
+    # Atomic short-lease claim inside Firestore transaction closes the TOCTOU
+    # window between concurrent Pub/Sub deliveries while ensuring an OOM/300s
+    # crash does not silently swallow the incident for the full dedup TTL.
+    if mark_seen(incident.id, ttl_seconds=settings.dedup_lease_seconds) is False:
         return "duplicate"
 
     # ─── Layer 2: Suppression (Req 9.2, 9.3) ─────────────────────────
@@ -212,6 +215,7 @@ def sre_agent(cloud_event: Any) -> str:
             else:
                 notify_telegram_brief(incident, suppressed.reason)
         persist_diagnosis_skipped(incident, suppressed.reason)
+        mark_sent(incident.id, ttl_seconds=settings.dedup_ttl_seconds)
         _log_suppressed(incident, suppressed.reason)
         return f"suppressed:{suppressed.reason}"
 
@@ -226,6 +230,7 @@ def sre_agent(cloud_event: Any) -> str:
         ),
     )
     if correlated:
+        mark_sent(incident.id, ttl_seconds=settings.dedup_ttl_seconds)
         # jsonPayload.event feeds the sre_agent/correlated_total metric.
         logger.info(
             "Incident correlated into open window",
@@ -259,6 +264,7 @@ def sre_agent(cloud_event: Any) -> str:
         )
         raise RuntimeError(f"telegram delivery failed for {incident.id}")
 
+    mark_sent(incident.id, ttl_seconds=settings.dedup_ttl_seconds)
     return "ok"
 
 
@@ -375,13 +381,21 @@ def _gather_and_analyze(
         return diagnosis
 
     # Daily LLM limit: only the first N incidents of the UTC day get an LLM
-    # diagnosis; the rest get the free rule-based one.
-    if today_llm_diagnoses() >= settings.llm_max_diagnoses_per_day:
+    # diagnosis; critical incidents get reserved extra slots so an early
+    # warning cannot force a real outage onto the rule-based fallback.
+    effective_limit = settings.llm_max_diagnoses_per_day + (
+        settings.llm_critical_extra_diagnoses_per_day
+        if incident.severity == "critical"
+        else 0
+    )
+    if today_llm_diagnoses() >= effective_limit:
         logger.info(
             "Daily LLM diagnosis limit reached, using rule-based fallback",
             extra={
                 "event": "llm_daily_limit",
                 "incident_id": incident.id,
+                "severity": incident.severity,
+                "effective_limit": effective_limit,
             },
         )
         diagnosis = rule_based_diagnose(incident, signals)
