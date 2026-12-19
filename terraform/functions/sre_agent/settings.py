@@ -54,6 +54,9 @@ class Settings(BaseSettings):
     # Only the first N incidents of a UTC day get an LLM diagnosis; the rest
     # get the free rule-based one (still sent to Telegram).
     llm_max_diagnoses_per_day: int = 1
+    # Extra daily LLM diagnoses reserved for severity="critical" so an early
+    # warning cannot exhaust the day's LLM cap before a real outage.
+    llm_critical_extra_diagnoses_per_day: int = 2
     llm_api_key: str = ""  # from Secret Manager via secret_environment_variables
     llm_timeout_seconds: int = 45
 
@@ -89,6 +92,9 @@ class Settings(BaseSettings):
     cross_kind_correlation_window_sec: int = 180
 
     # ─── Dedup & correlation store ────────────────────────────────────
+    # Short lease held while processing (> 300s function timeout); extended to
+    # dedup_ttl_seconds only after handling finishes (sent/suppressed/correlated).
+    dedup_lease_seconds: int = 360
     dedup_ttl_seconds: int = 3600
     window_max_open_seconds: int = 1800
     instance_cache_ttl_sec: int = 60

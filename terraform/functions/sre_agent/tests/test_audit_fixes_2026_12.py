@@ -649,3 +649,59 @@ def test_atomic_mark_seen_rejects_concurrent_claim_and_main_returns_duplicate():
         ev.data = {"message": {"data": ""}}
         assert main.sre_agent(ev) == "duplicate"
         mock_corr.assert_not_called()
+
+
+def test_mark_seen_sets_lease_and_mark_sent_extends_ttl():
+    from sre_agent.store import mark_seen, mark_sent
+
+    now = datetime(2026, 12, 19, 10, 0, 0, tzinfo=timezone.utc)
+    mock_db = MagicMock()
+    mock_doc_ref = MagicMock()
+    missing_snap = MagicMock()
+    missing_snap.exists = False
+    mock_doc_ref.get.return_value = missing_snap
+    mock_db.collection.return_value.document.return_value = mock_doc_ref
+    mock_txn = MagicMock()
+    mock_db.transaction.return_value = mock_txn
+
+    with patch("sre_agent.store._get_db", return_value=mock_db), \
+         patch("sre_agent.store._utcnow", return_value=now), \
+         patch("sre_agent.store.firestore.transactional", lambda fn: fn):
+        assert mark_seen("inc-lease-1", ttl_seconds=360) is True
+        lease_doc = mock_txn.set.call_args[0][1]
+        assert lease_doc["status"] == "in_progress"
+        assert lease_doc["ttl_expires_at"] == now + timedelta(seconds=360)
+
+        mark_sent("inc-lease-1", ttl_seconds=3600)
+        sent_doc = mock_doc_ref.set.call_args[0][0]
+        assert sent_doc["status"] == "sent"
+        assert sent_doc["sent_at"] == now
+        assert sent_doc["ttl_expires_at"] == now + timedelta(seconds=3600)
+        assert mock_doc_ref.set.call_args[1]["merge"] is True
+
+
+def test_notify_failure_unmarks_and_success_marks_sent():
+    from sre_agent import main
+
+    inc = _incident(incident_id="inc-lease-2")
+    diag = MagicMock()
+    with patch("sre_agent.main.settings") as s, \
+         patch("sre_agent.main.parse_alert", return_value=inc), \
+         patch("sre_agent.main.is_duplicate", return_value=False), \
+         patch("sre_agent.main.mark_seen", return_value=True) as mock_seen, \
+         patch("sre_agent.main.mark_sent") as mock_sent, \
+         patch("sre_agent.main.unmark_seen") as mock_unmark, \
+         patch("sre_agent.main.decide", return_value=None), \
+         patch("sre_agent.main.find_or_create_incident_window", return_value=("win-1", False)), \
+         patch("sre_agent.main.find_diagnosis", return_value=diag), \
+         patch("sre_agent.main.notify_telegram", return_value=None):
+        s.enabled = True
+        s.dedup_lease_seconds = 360
+        s.dedup_ttl_seconds = 3600
+        ev = MagicMock()
+        ev.data = {"message": {"data": ""}}
+        with pytest.raises(RuntimeError):
+            main.sre_agent(ev)
+        mock_seen.assert_called_once_with("inc-lease-2", ttl_seconds=360)
+        mock_unmark.assert_called_once_with("inc-lease-2")
+        mock_sent.assert_not_called()
