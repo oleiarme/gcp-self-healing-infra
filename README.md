@@ -313,7 +313,7 @@ gcloud iam workload-identity-pools providers update-oidc github \
 
 All three container images (`n8n`, `cloudflared`, `postgres`) are pinned by SHA256 digest in `terraform/variables.tf`. A re-tagged image cannot silently change what runs in production.
 
-Digests are refreshed weekly by `.github/workflows/digest-refresh.yml` (Mondays 06:00 UTC) via `crane digest` → `terraform validate` → auto PR.
+Digests are refreshed weekly by `.github/workflows/digest-refresh.yml` (Mondays 06:00 UTC) via `crane digest` → `terraform validate` → auto PR. The same job moves n8n to the newest patch of its `major.minor` line and cloudflared to the newest release.
 
 ### Static Analysis in CI
 
