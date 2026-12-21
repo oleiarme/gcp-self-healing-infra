@@ -208,6 +208,18 @@ def test_pinned_container_images_have_sha256():
         assert re.search(r'@sha256:[0-9a-f]{64}"', blk), f"{var_name} not pinned by sha256 digest"
 
 
+def test_image_tag_vars_match_pinned_refs():
+    # deploy.yml mirrors <name>_image into Artifact Registry under
+    # <name>_image_tag; a stale tag would label the wrong version there.
+    vars_tf = _read(TF / "variables.tf")
+    for name in ("n8n", "cloudflared", "postgres"):
+        image = _extract_hcl_block(vars_tf, rf'variable\s+"{name}_image"')
+        tag = _extract_hcl_block(vars_tf, rf'variable\s+"{name}_image_tag"')
+        pinned = re.search(r'default\s*=\s*"[^"@]+:([^"@:]+)@sha256:', image)
+        default = re.search(r'default\s*=\s*"([^"]+)"', tag)
+        assert pinned and default and pinned.group(1) == default.group(1), name
+
+
 # --- 3. COS Docker Compose, Startup Parity & Tunnel Routes ---
 
 

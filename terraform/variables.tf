@@ -182,7 +182,9 @@ variable "slack_channel" {
 # Digests are refreshed by .github/workflows/digest-refresh.yml (weekly
 # cron + manual dispatch). That workflow uses `crane digest` to resolve
 # each image, runs `terraform validate`, and opens a review PR via
-# peter-evans/create-pull-request when either digest has moved.
+# peter-evans/create-pull-request when either digest has moved. It also moves
+# n8n to the newest patch of its current major.minor line and cloudflared to
+# the newest release, together with the matching *_image_tag variable.
 #
 # To refresh manually from a checkout:
 #   bash scripts/refresh-digests.sh          # bumps in-place + exit 0
@@ -195,13 +197,13 @@ variable "slack_channel" {
 variable "n8n_image" {
   description = "Pinned n8n container image (tag@digest). Managed by Renovate; release notes: https://github.com/n8n-io/n8n/releases"
   type        = string
-  default     = "docker.io/n8nio/n8n:1.123.42@sha256:3ff4bdb2f12810dda3eb0c14a82df9969e7dde2bc581728a228503135a615f39"
+  default     = "docker.io/n8nio/n8n:1.123.111@sha256:eef9abd1c71fa18b0abf516d0cdfd664f70509eb59d3d281735e4b885df7829c"
 }
 
 variable "cloudflared_image" {
   description = "cloudflared container image, including registry, repo, tag and SHA256 digest. Used by scripts/startup.sh in the docker-compose service definition."
   type        = string
-  default     = "cloudflare/cloudflared:2026.3.0@sha256:6b599ca3e974349ead3286d178da61d291961182ec3fe9c505e1dd02c8ac31b0"
+  default     = "cloudflare/cloudflared:2026.12.2@sha256:1984c699f48667554b8249e4f4953bf3d217ec20a9f6974a3770fb79712087e4"
 }
 
 variable "postgres_image" {
@@ -322,13 +324,13 @@ variable "disk_size_gb" {
 variable "n8n_image_tag" {
   description = "Tag for the n8n image"
   type        = string
-  default     = "1.123.42"
+  default     = "1.123.111"
 }
 
 variable "cloudflared_image_tag" {
   description = "Tag for the cloudflared image"
   type        = string
-  default     = "2026.3.0"
+  default     = "2026.12.2"
 }
 
 variable "healthz_sidecar_tag" {
