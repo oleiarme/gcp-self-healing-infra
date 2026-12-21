@@ -136,7 +136,7 @@ jobs:
         # intentional (defence in depth, different rule sets). Quiet mode
         # to keep the log readable; failures still surface in the action
         # summary.
-        uses: bridgecrewio/checkov-action@fbad74212186c2f7e34d7c9ca11520926da12d14 # v12
+        uses: bridgecrewio/checkov-action@172e92467db810283fc976574dcdd08a704bc432 # v12
         with:
           directory: terraform
           framework: terraform
