@@ -32,7 +32,7 @@ A docs-only push (#127) ran `deploy.yml`. Terraform resolved the COS image by fa
 ## 3. Timeline (UTC)
 
 - `2026-11-25 17:50–22:25` — standby pool introduced (#124), follow-ups #125, #126. Manual Stop → Start tests: VM healthy in 3.5–4.5 min.
-- `2026-11-26 01:08` — `compute.instances.repair.recreateInstance` on n8n-1szm (auto-heal; cause not investigated, see action items).
+- `2026-11-26 01:08` — `compute.instances.repair.recreateInstance` on n8n-1szm (auto-heal; most likely the Cloudflare tunnel was down, see §4 item 6).
 - `03:23` — scheduled Stop VM: `stop-instances` → VM TERMINATED in the standby pool.
 - `09:22:55` — #127 merged (drill script only). Deploy run `45791438430` starts.
 - `09:23` — plan: `data.google_compute_image.cos` (family `cos-stable`) resolves `cos-stable-121-18867-652-94` (template had `…-652-79`) → `google_compute_instance_template.tpl must be replaced`.
@@ -57,6 +57,7 @@ A docs-only push (#127) ran `deploy.yml`. Terraform resolved the COS image by fa
 3. **Stop during COS first boot.** The stop came ~2.5 minutes into the first boot of a fresh COS disk (GPT not yet grown to the full disk). The disk was left in a state the kernel could not boot from: the root partition referenced on the kernel command line (`PARTUUID=4C40906A-…`) was not found. *The exact mechanism of the disk damage is a hypothesis; the sequence start → stop mid first boot → permanent hang is confirmed by the operations log and the serial console.*
 4. **Contributing — boot race.** `restart: on-failure` let Docker start postgres before `startup_cos.sh` mounted the data disk (#129).
 5. **Contributing — late detection.** The morning start depended on GitHub cron, which ran ~2 times a day, so nobody expected the VM up at 09:00 and nothing alerted while the nightly snooze was active.
+6. **Separate event — the 01:08 recreate (investigated 2026-12-29).** The MIG recreated the VM as "instance unhealthy". At that time `/healthz` on port 8080 also required the Cloudflare tunnel, so a tunnel fault alone made the VM unhealthy. The external check of n8n passed until ~01:07 and then failed with fast answers (~130 ms, not timeouts); the VM did not reboot before the recreate, and its CPU stayed at ~28 %, so n8n was not restarting. This points to the tunnel, not to n8n or the VM. *Most likely cause, not proven: the container logs of that night are past the 30-day retention, so it is unknown whether `cloudflared` exited (it had `restart: "no"`) or lost its connection.* Fixed since 2026-12-07: the MIG check no longer includes the tunnel (#178), and `cloudflared` has `restart: on-failure` (#181).
 
 ## 5. What went well
 
@@ -85,7 +86,7 @@ A docs-only push (#127) ran `deploy.yml`. Terraform resolved the COS image by fa
 | 2 | Pin the COS image by name (`var.cos_image`); deploy starts a stopped VM before a template change and stops it again only after `/healthz` 200 (19:00–07:59 Lisbon); scheduled Stop VM skips a VM < 40 min old or with a MIG action in progress | @oleiarme | P1 | #130 (done) | 2026-11-26 |
 | 3 | postgres `restart: "no"` so Docker cannot start it before the data disk is mounted | @oleiarme | P2 | #129 (done) | 2026-11-26 |
 | 4 | Exercise the guarded path (template change while the VM is stopped) on the next deliberate `cos_image` bump, at night, and record the result here | @oleiarme | P3 | — | next COS bump |
-| 5 | Find the cause of the auto-heal recreate at 2026-11-26 01:08 UTC | @oleiarme | P3 | — | 2026-12-10 |
+| 5 | Find the cause of the auto-heal recreate at 2026-11-26 01:08 UTC | @oleiarme | P3 | #178, #181 (done: most likely the tunnel, see §4 item 6) | 2026-12-29 |
 | 6 | Decide a COS bump cadence (security fixes now need a manual `cos_image` change) | @oleiarme | P3 | — | 2026-12-31 |
 
 ## 9. Lessons
