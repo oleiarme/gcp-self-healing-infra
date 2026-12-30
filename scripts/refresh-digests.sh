@@ -13,7 +13,7 @@
 #                 (a new minor or major stays a manual, reviewed decision);
 #   * cloudflared to the newest release (calendar versioning).
 # The matching *_image_tag variable is updated together with the image ref.
-# postgres only gets digest refreshes: its tag "15-alpine" already floats.
+# postgres only gets digest refreshes: its tag "17-alpine" already floats.
 #
 # Intended usage:
 #   * Called by .github/workflows/digest-refresh.yml (weekly cron + manual

@@ -246,11 +246,10 @@ else
   mount -o discard,defaults "$DATA_DISK" "$DATA_DIR"
 fi
 
-# Ensure postgres directory exists with correct permissions (uid 70 for alpine postgres)
-mkdir -p "$DATA_DIR/postgres"
-if [ "$(stat -c '%u:%g' "$DATA_DIR/postgres")" != "70:70" ]; then
-  chown -R 70:70 "$DATA_DIR/postgres"
-fi
+# Postgres 17 data lives in postgres17/. postgres/ holds the Postgres 15 data:
+# step 9.6 copies it to postgres17/ once and keeps it for a rollback.
+PG_OLD_DIR="$DATA_DIR/postgres"
+PG_NEW_DIR="$DATA_DIR/postgres17"
 
 # ==========================================
 # 4.5. Setup Swap File
@@ -302,7 +301,7 @@ services:
     # "no": on a standby-pool restart dockerd re-runs on-failure containers
     # killed at VM stop, before startup_cos.sh mounts the data disk. Seen
     # 2026-11-26 09:26: postgres started 3 s before cloud-init, found an empty
-    # $DATA_DIR/postgres on tmpfs and ran initdb there. startup_cos.sh starts
+    # data directory on tmpfs and ran initdb there. startup_cos.sh starts
     # postgres itself, after the mount.
     restart: "no"
     labels:
@@ -319,7 +318,7 @@ services:
       timeout: 3s
       retries: 5
     volumes:
-      - $${DATA_DIR}/postgres:/var/lib/postgresql/data
+      - $${DATA_DIR}/postgres17:/var/lib/postgresql/data
     logging:
       driver: "json-file"
       options:
@@ -795,6 +794,105 @@ N8N_PUBLIC_HOST=${n8n_public_host}
 EOF
 )
 chmod 600 "$COMPOSE_DIR/.env"
+
+# ==========================================
+# 9.6 Move the database from Postgres 15 to 17 (runs once)
+# ==========================================
+# Postgres 17 cannot open a Postgres 15 data directory. n8n is not running yet,
+# so nothing is written between the copy and the first start on 17.
+# Each attempt builds the copy in its own postgres17.try-<time> directory and
+# renames it to postgres17 only after every table matched: a boot that stops
+# halfway starts again from the original. This step deletes no directories.
+PG15_IMAGE="docker.io/library/postgres:15-alpine@sha256:9b8a3e9df409af98166c2faa940273f65a7a09fe4d5639c12027106aaaf3f8c1"
+
+pg_move_cleanup() { # containers only
+  # stop -t: a clean stop, so the old data directory needs no crash recovery.
+  docker stop -t 60 pgmove-old pgmove-new >/dev/null 2>&1 || true
+  docker container rm pgmove-old pgmove-new >/dev/null 2>&1 || true
+}
+
+pg_move_wait() { # container
+  local i
+  # TCP, not the socket: the image's temporary init server has no TCP.
+  for i in {1..90}; do
+    docker exec "$1" pg_isready -q -h 127.0.0.1 -U "${db_user}" && return 0
+    sleep 2
+  done
+  docker logs --tail 30 "$1" 2>&1 || true
+  return 1
+}
+
+# One line per table: name, row count, order-independent content hash.
+pg_move_snapshot() { # socket directory of the server
+  docker exec -i pgmove-new psql -X -h "$1" -U "${db_user}" -d "${db_name}" -At -v ON_ERROR_STOP=1 <<'SQL'
+SELECT format('SELECT %L, count(*), coalesce(sum((''x'' || left(md5(x::text), 15))::bit(60)::bigint), 0) FROM %I.%I x',
+              schemaname || '.' || tablename, schemaname, tablename)
+FROM pg_tables WHERE schemaname NOT IN ('pg_catalog', 'information_schema')
+ORDER BY schemaname, tablename \gexec
+SELECT 'sequence', schemaname, sequencename, last_value FROM pg_sequences ORDER BY 2, 3;
+SELECT 'indexes', count(*) FROM pg_indexes WHERE schemaname NOT IN ('pg_catalog', 'information_schema');
+SQL
+}
+
+pg_move() { # prints the reason and returns 1 on any failure
+  local try used free before after
+  try="$PG_NEW_DIR.try-$(date -u +%Y%m%dT%H%M%S)"
+  used=$(du -sk "$PG_OLD_DIR" | cut -f1)
+  free=$(df -Pk "$DATA_DIR" | awk 'NR==2 {print $4}')
+  if [ "$free" -lt $((used * 2 + 204800)) ]; then
+    echo "not enough disk space: data $used KB, free $free KB"; return 1
+  fi
+  pull_image "postgres15" "$PG15_IMAGE" "" 600 || { echo "pull of Postgres 15 failed"; return 1; }
+  pg_move_cleanup
+  { mkdir "$try" && chown 70:70 "$try"; } || { echo "cannot create $try"; return 1; }
+
+  # The two servers have no network. The new one reaches the old one through
+  # its socket, shared as a volume.
+  docker run -d --name pgmove-old --network none \
+    -v "$PG_OLD_DIR:/var/lib/postgresql/data" -v pgmove-old-sock:/var/run/postgresql \
+    "$PG15_IMAGE" >/dev/null || { echo "Postgres 15 did not start"; return 1; }
+  # The password goes through the environment, never on a command line.
+  POSTGRES_PASSWORD="$DB_PASSWORD" docker run -d --name pgmove-new --network none \
+    -e POSTGRES_PASSWORD -e POSTGRES_USER="${db_user}" -e POSTGRES_DB="${db_name}" \
+    -v "$try:/var/lib/postgresql/data" -v pgmove-old-sock:/old-sock \
+    "$POSTGRES_TARGET" >/dev/null || { echo "Postgres 17 did not start"; return 1; }
+  pg_move_wait pgmove-old || { echo "Postgres 15 not ready"; return 1; }
+  pg_move_wait pgmove-new || { echo "Postgres 17 not ready"; return 1; }
+
+  timeout 900 docker exec pgmove-new sh -ec \
+    'pg_dump -h /old-sock -U "$1" -d "$2" -Fc -f /tmp/move.dump
+     pg_restore -U "$1" -d "$2" --exit-on-error --single-transaction /tmp/move.dump
+     psql -X -q -U "$1" -d "$2" -c ANALYZE' sh "${db_user}" "${db_name}" \
+    || { echo "dump or restore failed"; return 1; }
+
+  before=$(pg_move_snapshot /old-sock) || { echo "cannot read the old database"; return 1; }
+  after=$(pg_move_snapshot /var/run/postgresql) || { echo "cannot read the new database"; return 1; }
+  if [ -z "$before" ] || [ "$before" != "$after" ]; then
+    diff <(echo "$before") <(echo "$after") | head -20 || true
+    echo "the copy differs from the original"; return 1
+  fi
+  echo "✅ $(echo "$before" | wc -l) checks match (tables, sequences, indexes)"
+
+  pg_move_cleanup
+  sync
+  mv -T "$try" "$PG_NEW_DIR" || { echo "cannot rename $try"; return 1; }
+}
+
+if [ ! -f "$PG_NEW_DIR/PG_VERSION" ] && [ -f "$PG_OLD_DIR/PG_VERSION" ]; then
+  log_step "Moving the database from Postgres 15 to 17"
+  # mv -T replaces an empty postgres17/ and refuses one with files in it.
+  if ! pg_move; then
+    pg_move_cleanup
+    startup_failed "Postgres 15 to 17 move failed; $PG_OLD_DIR is kept (Runbook.md §7.7)"
+  fi
+  echo "✅ Database moved to Postgres 17; $PG_OLD_DIR kept for rollback"
+fi
+
+# uid 70: postgres in the alpine image
+mkdir -p "$PG_NEW_DIR"
+if [ "$(stat -c '%u:%g' "$PG_NEW_DIR")" != "70:70" ]; then
+  chown -R 70:70 "$PG_NEW_DIR"
+fi
 
 # ==========================================
 # 10. Start services in order
