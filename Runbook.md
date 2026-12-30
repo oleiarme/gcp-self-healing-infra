@@ -412,30 +412,108 @@ gcloud storage ls -l gs://$BACKUP_BUCKET/ | sort -k2 | tail -4
 gcloud logging read 'logName:"logs/n8n_backup"' --freshness=3d --limit=5   --format="value(timestamp,severity,textPayload)"
 
 # Trigger a backup now, and see its result
-gcloud compute ssh $INSTANCE --zone=us-central1-a --tunnel-through-iap   --command="sudo systemctl start n8n-backup.service; sudo journalctl -u n8n-backup.service -n 30 --no-pager"
+INSTANCE=$(gcloud compute instance-groups managed list-instances n8n-mig \
+  --region=us-central1 --project=$PROJECT_ID --format="value(instance.basename())" | head -1)
+gcloud compute ssh $INSTANCE --zone=us-central1-a --project=$PROJECT_ID --tunnel-through-iap   --command="sudo systemctl start n8n-backup.service; RC=\$?; sudo journalctl -u n8n-backup.service -n 30 --no-pager; exit \$RC"
+echo "backup exit code: $?"   # 0 = both files uploaded; anything else = no complete backup
 ```
 
 ### 7.2 Restore from GCS Backup
 
-COS has no `gsutil`/`gcloud` on the host: copy the file from a workstation.
-The dump has no `DROP` statements, so restore into an empty database:
-stop n8n, drop its database, restore, start n8n.
+`scripts/restore_n8n_db.sh` restores in two steps. `load` puts the backup into a
+separate database: n8n keeps running, and any SQL error stops it with the live
+data untouched. `swap` then puts it in place of the live database, which is kept
+under another name. Only the n8n database is restored, not the Postgres roles and
+passwords.
+
+Do it between 08:45 and 18:30 Lisbon: the backup runs at 19:30 and the VM stops
+at 20:00. Run the commands from a workstation, in the repository folder (COS has
+no `gcloud`), all in one terminal: the steps share variables.
+
+**1. Turn autohealing off.** n8n needs about 4 minutes to start, and the MIG
+recreates the VM after 8 minutes without n8n.
 
 ```bash
-BACKUP_FILE="backup-<stamp>.sql.gz"
-gcloud storage cp gs://$BACKUP_BUCKET/$BACKUP_FILE .
-gcloud compute scp $BACKUP_FILE $INSTANCE:/tmp/ --zone=us-central1-a --tunnel-through-iap
+gcloud compute instance-groups managed update n8n-mig --region=us-central1 \
+  --project=$PROJECT_ID --action-on-vm-failed-health-check=do-nothing
+# Must show onFailedHealthCheck: DO_NOTHING. If not, stop here.
+gcloud compute instance-groups managed describe n8n-mig --region=us-central1 \
+  --project=$PROJECT_ID --format="yaml(instanceLifecyclePolicy)"
+```
 
-gcloud compute ssh $INSTANCE --zone=us-central1-a --tunnel-through-iap --command="
-  set -e
-  sudo docker stop n8n-n8n-1
-  sudo docker exec n8n-postgres-1 psql -U n8n -d postgres -c 'DROP DATABASE n8n WITH (FORCE)'
-  # CREATE ROLE / CREATE DATABASE errors for objects that still exist are expected.
-  gunzip -c /tmp/$BACKUP_FILE | sudo docker exec -i n8n-postgres-1 psql -q -U n8n -d postgres
-  sudo docker exec n8n-postgres-1 psql -U n8n -d n8n -c 'select name, active from workflow_entity'
-  sudo docker start n8n-n8n-1
-  rm -f /tmp/$BACKUP_FILE
-"
+**2. Load the backup.** Check the list of workflows and the number of credentials
+that it prints. The file holds the whole database: keep it out of the repository.
+
+```bash
+INSTANCE=$(gcloud compute instance-groups managed list-instances n8n-mig \
+  --region=us-central1 --project=$PROJECT_ID --format="value(instance.basename())" | head -1)
+BACKUP_FILE="backup-<stamp>.sql.gz"
+# After 30 days the file is an old version: find its number with
+# "gcloud storage ls -a gs://$BACKUP_BUCKET/$BACKUP_FILE" and set GENERATION="#<number>".
+GENERATION=""
+RESTORE_DIR=${RESTORE_DIR:-$(mktemp -d)}   # the same folder if you repeat this step
+vm() { gcloud compute ssh $INSTANCE --zone=us-central1-a --project=$PROJECT_ID \
+  --tunnel-through-iap --command="$1"; }
+
+gcloud storage cp "gs://$BACKUP_BUCKET/$BACKUP_FILE$GENERATION" "$RESTORE_DIR/$BACKUP_FILE" &&
+gcloud compute scp "$RESTORE_DIR/$BACKUP_FILE" scripts/restore_n8n_db.sh $INSTANCE: \
+  --zone=us-central1-a --project=$PROJECT_ID --tunnel-through-iap &&
+vm "sudo bash restore_n8n_db.sh load $BACKUP_FILE"
+```
+
+To give up here, delete the loaded copy, then do step 4 and the last block of
+step 5:
+
+```bash
+vm "sudo bash restore_n8n_db.sh cancel"
+```
+
+**3. Swap.** Give the n8n version that made the backup: the script refuses if the
+VM runs another one, because n8n 2 would upgrade an n8n 1 database at once.
+
+```bash
+vm "sudo bash restore_n8n_db.sh swap <version, for example 2.50.21>"
+```
+
+If a step fails, fix the reason and run the same step again. After a failed
+`swap` n8n can be stopped: it starts when `swap` succeeds.
+
+**4. Turn autohealing on again**, but not too early, or the MIG recreates the VM.
+First wait until Docker shows n8n as `healthy`:
+
+```bash
+vm "sudo docker ps"
+```
+
+Then wait until the MIG shows `HEALTHY` and `NONE`, about 2 minutes later. This
+alone is not enough: the MIG shows `HEALTHY` without checking n8n in the first 30
+minutes after a boot, and for up to 8 minutes after n8n stops.
+
+```bash
+gcloud compute instance-groups managed list-instances n8n-mig --region=us-central1 \
+  --project=$PROJECT_ID \
+  --format="table(instance.basename(),currentAction,instanceHealth[0].detailedHealthState)"
+```
+
+Only then:
+
+```bash
+gcloud compute instance-groups managed update n8n-mig --region=us-central1 \
+  --project=$PROJECT_ID --action-on-vm-failed-health-check=default-action
+```
+
+**5. Clean up** when the workflows run. Delete the previous database (the daily
+backup does not contain it):
+
+```bash
+vm "sudo bash restore_n8n_db.sh clean"
+```
+
+Then delete the copies of the backup file:
+
+```bash
+vm "rm -f $BACKUP_FILE restore_n8n_db.sh"
+rm -r "$RESTORE_DIR" && unset RESTORE_DIR
 ```
 
 Credentials in the dump stay encrypted with `N8N_ENCRYPTION_KEY`; a restore
@@ -551,18 +629,54 @@ sudo mv /mnt/disks/n8n-data/postgres17 /mnt/disks/n8n-data/postgres17.old
 ### 7.8 n8n 1 to 2: Upgrade and Rollback
 
 n8n 2 changes the database on its first start. Run a backup (§7.1) right before
-the deploy. Do not use App Deploy (§4) for this step: it changes only the image,
-and n8n 2 also needs the `N8N_RUNNERS_*` settings from the compose file.
+the deploy: its exit code must be 0. Write down the name of its
+`backup-<stamp>.sql.gz`, the rollback needs it. Do not use App Deploy (§4) for
+this step: it changes only the image, and n8n 2 also needs the `N8N_RUNNERS_*`
+settings from the compose file.
 
 **Check after the deploy:** `sudo docker logs n8n-n8n-1 2>&1 | grep -i runner` must
 not show `Failed to connect to n8n task broker`. If it does, raise
 `N8N_RUNNERS_GRANT_TOKEN_TTL`. Then check that a workflow with a Code node runs.
 
 **Roll back:** the old image alone is not enough. n8n 1.123.113 starts on the
-upgraded database, but it did not run workflows there (test 2026-12-30).
+upgraded database, but it did not run workflows there (test 2026-12-30). Do all
+steps between 08:45 and 18:30 Lisbon: after a deploy in the evening or at night
+the VM is stopped again, also in the middle of a restore.
 
-1. Revert the pull request that set `n8n_image` to 2.x, and deploy.
-2. Restore the backup made before the upgrade (§7.2). Changes made after it are lost.
+1. Turn autohealing off (§7.2 step 1).
+2. Do not use the Revert button of the upgrade pull request: later changes touch
+   the same lines. Open a pull request that changes only these two defaults in
+   `terraform/variables.tf`, and deploy it:
+
+   ```text
+   n8n_image      docker.io/n8nio/n8n:1.123.113@sha256:6370393e83a36ea1c2221ced79170fa3954412d7b1bc1160eb9100ff478a2a8b
+   n8n_image_tag  1.123.113
+   ```
+
+   `gh variable list` and `gh variable list --env production` must not show
+   `TF_VAR_n8n_image` or `TF_VAR_n8n_image_tag`: they would override these
+   defaults. The other settings can stay, n8n 1 works with them.
+3. Wait for the new VM. A green deploy does not mean that it is ready, and its
+   name does not change:
+
+   ```bash
+   gcloud compute instance-groups managed wait-until n8n-mig --version-target-reached \
+     --timeout=1800 --region=us-central1 --project=$PROJECT_ID
+   gcloud compute instance-groups managed wait-until n8n-mig --stable \
+     --timeout=1800 --region=us-central1 --project=$PROJECT_ID
+   ```
+
+   If the startup reports a failure because n8n 1 cannot use the upgraded
+   database, go on: the restore only needs Postgres.
+4. Restore the backup made before the upgrade (§7.2 steps 2 and 3, with version
+   `1.123.113`). Use the name you wrote down, not the latest backup: a later one
+   holds the n8n 2 database. Changes made after the upgrade are lost. If the
+   script says that the VM startup is still running, wait and try again.
+5. Check that a workflow runs, then turn autohealing on again and clean up (§7.2
+   steps 4 and 5).
+
+For the upgrade of 2026-12-30 the last backup before n8n 2 is
+`backup-20261230T121854.sql.gz` (kept 30 days, then 30 more as an old version).
 
 ---
 

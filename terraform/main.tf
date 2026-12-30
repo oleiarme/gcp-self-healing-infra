@@ -470,10 +470,13 @@ resource "google_compute_health_check" "hc" {
     request_path = "/healthz"
   }
 
-  check_interval_sec  = 10
+  # Auto-healing recreates the VM after 8 minutes without an answer. n8n 2 needs
+  # about 4 minutes to start: with a shorter limit, an n8n restart that Docker
+  # handles by itself turns into a VM recreate. The uptime check alerts earlier.
+  check_interval_sec  = 60
   timeout_sec         = 10
   healthy_threshold   = 2
-  unhealthy_threshold = 7
+  unhealthy_threshold = 8
 }
 
 resource "google_compute_instance_template" "tpl" {
