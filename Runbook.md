@@ -449,7 +449,7 @@ gcloud compute ssh $INSTANCE --zone=us-central1-a --tunnel-through-iap --command
   gzip -t /tmp/$BACKUP_FILE
   gunzip -c /tmp/$BACKUP_FILE | grep -c 'PostgreSQL database cluster dump complete'
   sudo docker stop n8n-n8n-1
-  sudo docker exec n8n-postgres-1 psql -U n8n -d postgres -c 'DROP DATABASE n8n WITH (FORCE)'
+  sudo docker exec n8n-postgres-1 psql -U n8n -d postgres -c 'DROP DATABASE IF EXISTS n8n WITH (FORCE)'
   # CREATE ROLE / CREATE DATABASE errors for objects that still exist are expected.
   gunzip -c /tmp/$BACKUP_FILE | sudo docker exec -i n8n-postgres-1 psql -q -U n8n -d postgres
   sudo docker exec n8n-postgres-1 psql -U n8n -d n8n -c 'select name, active from workflow_entity'
@@ -584,7 +584,8 @@ sudo mv /mnt/disks/n8n-data/postgres17 /mnt/disks/n8n-data/postgres17.old
 n8n 2 changes the database on its first start. Run a backup (§7.1) right before
 the deploy: its exit code must be 0. Write down the name of its
 `backup-<stamp>.sql.gz`, the rollback needs it. Do not use App Deploy (§4) for
-this step: it changes only the image, and n8n 2 also needs the `N8N_RUNNERS_*` settings from the compose file.
+this step: it changes only the image, and n8n 2 also needs the `N8N_RUNNERS_*`
+settings from the compose file.
 
 **Check after the deploy:** `sudo docker logs n8n-n8n-1 2>&1 | grep -i runner` must
 not show `Failed to connect to n8n task broker`. If it does, raise
