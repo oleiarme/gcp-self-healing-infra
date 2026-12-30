@@ -457,3 +457,14 @@ def test_telegram_health_alert_email_only_cf_lifecycle_and_ram_alert():
     assert 'nightly_snooze = "fast"' in ram_alert
 
 
+
+
+def test_n8n_runner_token_outlives_a_slow_start():
+    """n8n 2 gives its Code-node runner a 30 s login token by default. With a
+    slow CPU the runner starts later, is refused and restarts in a loop, so
+    Code nodes never run (reproduced 2026-12-30; likely the 2026-05-08 outage)."""
+    for name in ("docker-compose.cos.yml", "startup_cos.sh"):
+        text = _read(SCRIPTS / name)
+        ttl = re.search(r"^\s*N8N_RUNNERS_GRANT_TOKEN_TTL: (\d+)$", text, re.M)
+        assert ttl and int(ttl.group(1)) >= 300, name
+        assert "N8N_RUNNERS_ENABLED" not in text, f"{name}: n8n 2 ignores this switch"
