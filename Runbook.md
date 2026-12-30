@@ -548,6 +548,22 @@ or n8n starts with that older data:
 sudo mv /mnt/disks/n8n-data/postgres17 /mnt/disks/n8n-data/postgres17.old
 ```
 
+### 7.8 n8n 1 to 2: Upgrade and Rollback
+
+n8n 2 changes the database on its first start. Run a backup (§7.1) right before
+the deploy. Do not use App Deploy (§4) for this step: it changes only the image,
+and n8n 2 also needs the `N8N_RUNNERS_*` settings from the compose file.
+
+**Check after the deploy:** `sudo docker logs n8n-n8n-1 2>&1 | grep -i runner` must
+not show `Failed to connect to n8n task broker`. If it does, raise
+`N8N_RUNNERS_GRANT_TOKEN_TTL`. Then check that a workflow with a Code node runs.
+
+**Roll back:** the old image alone is not enough. n8n 1.123.113 starts on the
+upgraded database, but it did not run workflows there (test 2026-12-30).
+
+1. Revert the pull request that set `n8n_image` to 2.x, and deploy.
+2. Restore the backup made before the upgrade (§7.2). Changes made after it are lost.
+
 ---
 
 ## 8. Billing Budget Alert

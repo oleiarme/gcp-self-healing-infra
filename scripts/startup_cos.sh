@@ -347,7 +347,12 @@ services:
       EXECUTIONS_DATA_SAVE_ON_ERROR: all
       EXECUTIONS_DATA_PRUNE: "true"
       EXECUTIONS_DATA_MAX_AGE_HISTORY: 24
-      N8N_RUNNERS_ENABLED: "false"
+      # n8n 2 always runs Code nodes in a separate runner process. The runner logs
+      # in with a one-time token, valid 30 s by default. On this slow VM it starts
+      # later than that, is refused and restarts in a loop (likely the 2026-05-08 outage).
+      N8N_RUNNERS_GRANT_TOKEN_TTL: 600
+      # Seconds a Code node waits for the runner while it is still starting.
+      N8N_RUNNERS_TASK_REQUEST_TIMEOUT: 300
       N8N_HOST: $${N8N_PUBLIC_HOST}
       N8N_PROTOCOL: https
       WEBHOOK_URL: https://$${N8N_PUBLIC_HOST}/
