@@ -470,7 +470,7 @@ gcloud compute disks describe google-n8n-data \
 To check data is intact after VM restart:
 ```bash
 gcloud compute ssh $INSTANCE --zone=us-central1-a --tunnel-through-iap \
-  --command="df -h /mnt/disks/n8n-data && ls -la /mnt/disks/n8n-data/postgres/"
+  --command="df -h /mnt/disks/n8n-data && ls -la /mnt/disks/n8n-data/postgres17/"
 ```
 
 ### 7.4 Terraform State Rollback
@@ -523,6 +523,30 @@ The Regional MIG can relocate the VM to `us-central1-b` or `us-central1-f` if zo
 **Mitigation options:**
 1. Accept the risk (current approach, for Free Tier)
 2. Restore from GCS backup to a temporary in-memory Postgres until zone `a` recovers
+
+### 7.7 Postgres 15 to 17: Move and Rollback
+
+The first boot with the Postgres 17 image copies the n8n database from
+`/mnt/disks/n8n-data/postgres` (15) to `postgres17` before n8n starts
+(`scripts/startup_cos.sh` step 9.6). It compares every table and only then
+gives the copy its final name. The old directory stays in place.
+
+Only the n8n database is copied. The unused old n8n copy in the `postgres`
+database stays in the old directory and in bucket backups made before the move.
+
+**The move failed** (`CRITICAL: startup failed`, "15 to 17 move failed"): the
+data is intact in `postgres/`, n8n is down. The reason is in
+`/var/log/startup.log`. The next boot tries again from the original. Each failed
+try leaves a `postgres17.try-<time>` directory: remove it by hand later.
+
+**Roll back:** revert the pull request that set `postgres_image` to 17, and deploy.
+The old directory does not have changes made in n8n after the move: save the
+workflows first (§7.1). Before a second move to 17, rename the first copy,
+or n8n starts with that older data:
+
+```bash
+sudo mv /mnt/disks/n8n-data/postgres17 /mnt/disks/n8n-data/postgres17.old
+```
 
 ---
 
@@ -701,7 +725,7 @@ export INSTANCE=$(gcloud compute instance-groups managed list-instances n8n-mig 
 | `tail -f /var/log/startup.log` | Full startup trace (run on VM) |
 | `sudo docker ps` | Container status (run on VM) |
 | `sudo docker logs --tail=50 n8n-n8n-1` | n8n errors (run on VM; compose names containers `n8n-<service>-1`) |
-| `df -h && ls -la /mnt/disks/n8n-data/postgres/` | Check disk mounted and data present (run on VM) |
+| `df -h && ls -la /mnt/disks/n8n-data/postgres17/` | Check disk mounted and data present (run on VM) |
 | `ls -l /dev/disk/by-id/` | Verify disk symlinks (run on VM) |
 | `gcloud compute instances get-serial-port-output $INSTANCE --zone=$ZONE` | Serial console (when SSH fails) |
 | `gcloud logging read 'resource.type="gce_instance" AND logName:"logs/startup_log"' --project=$PROJECT_ID --limit=50` | Startup CRITICAL logs from Cloud Logging |

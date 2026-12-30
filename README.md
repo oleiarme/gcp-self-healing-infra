@@ -43,7 +43,7 @@ Production-grade self-healing infrastructure on **GCP Free Tier** that automatic
 │  │  └───────────────────────────────────────────────┘   │    │
 │  │                         │                            │    │
 │  │              Stateful Disk (pd-standard)             │    │
-│  │              /mnt/data/postgres  ← never deleted     │    │
+│  │              /mnt/data/postgres17← never deleted     │    │
 │  └──────────────────────────────────────────────────────┘    │
 │                                                              │
 │  ┌─────────────────────┐  ┌──────────────────────────────┐   │

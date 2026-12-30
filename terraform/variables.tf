@@ -209,13 +209,13 @@ variable "cloudflared_image" {
 variable "postgres_image" {
   description = "Pinned postgres container image (tag@digest). Managed by Renovate"
   type        = string
-  default     = "docker.io/library/postgres:15-alpine@sha256:9b8a3e9df409af98166c2faa940273f65a7a09fe4d5639c12027106aaaf3f8c1"
+  default     = "docker.io/library/postgres:17-alpine@sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325"
 }
 
 variable "postgres_image_tag" {
   description = "Tag for the postgres image"
   type        = string
-  default     = "15-alpine"
+  default     = "17-alpine"
 }
 
 # --------------------------------------------------------
