@@ -1,8 +1,8 @@
 """Liveness vs deep health checks in healthz-sidecar.
 
-Why: MIG autohealing probes /healthz (7 fails x 10 s). Previously /healthz
+Why: MIG autohealing probes /healthz (8 fails x 60 s). Previously /healthz
 called /healthz/deep after the bootstrap window, which included
-check_cloudflared(). A Cloudflare edge outage > 70 s caused the MIG to
+check_cloudflared(). A Cloudflare edge outage > 70 s (the limit then) caused the MIG to
 destroy and recreate a healthy VM (~17 min cold start) repeatedly, even though
 recreating the VM cannot fix an outage at Cloudflare. /healthz must check only
 local postgres and n8n, while /healthz/deep keeps all three checks for

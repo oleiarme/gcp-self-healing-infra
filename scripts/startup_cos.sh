@@ -346,7 +346,12 @@ services:
       EXECUTIONS_DATA_SAVE_ON_SUCCESS: none
       EXECUTIONS_DATA_SAVE_ON_ERROR: all
       EXECUTIONS_DATA_PRUNE: "true"
-      EXECUTIONS_DATA_MAX_AGE_HISTORY: 24
+      EXECUTIONS_DATA_MAX_AGE: 24
+      # n8n 2 keeps attachments in files by default. This container has no volume:
+      # a recreated VM would lose them, and the backup would not contain them.
+      # The second line is for a rollback: n8n 1 has no "database" mode without it.
+      N8N_DEFAULT_BINARY_DATA_MODE: database
+      N8N_AVAILABLE_BINARY_DATA_MODES: filesystem,database
       # n8n 2 always runs Code nodes in a separate runner process. The runner logs
       # in with a one-time token, valid 30 s by default. On this slow VM it starts
       # later than that, is refused and restarts in a loop (likely the 2026-05-08 outage).
@@ -977,7 +982,8 @@ set -o pipefail
 BACKUP_BUCKET="${BACKUP_BUCKET_NAME}"
 MD="http://metadata.google.internal/computeMetadata/v1"
 STAMP=$(date +%Y%m%dT%H%M%S)
-WORK=$(mktemp -d)
+# On disk: /tmp is RAM on COS, and the dump contains attachments.
+WORK=$(mktemp -d -p /var/lib/docker/compose/n8n)
 trap 'rm -rf "$${WORK}"' EXIT
 ERRORS=""
 UPLOADED=""
@@ -1040,15 +1046,19 @@ container() {
     --filter "label=com.docker.compose.service=$1" | head -n1
 }
 PG_CONTAINER=$(container postgres)
-N8N_CONTAINER=$(container n8n)
 
 # 1. Postgres dump: workflows, credentials (encrypted), execution history.
 #    grep -c, not -q: -q exits at the first match, gunzip gets SIGPIPE and
 #    pipefail turns that into a failure.
 DUMP="$${WORK}/backup-$${STAMP}.sql.gz"
-if [ -z "$${PG_CONTAINER}" ]; then
+# restore_n8n_db.sh takes the same lock: its half-done databases must not get
+# into the dump.
+exec 9>/run/n8n-db.lock
+if ! flock -w 300 9; then
+  fail "a database restore is running (or flock failed) - no dump"
+elif [ -z "$${PG_CONTAINER}" ]; then
   fail "postgres container is not running"
-elif ! docker exec "$${PG_CONTAINER}" pg_dumpall -U "${db_user}" | gzip > "$${DUMP}"; then
+elif ! docker exec "$${PG_CONTAINER}" pg_dumpall -U "${db_user}" --exclude-database="${db_name}_*" | gzip > "$${DUMP}"; then
   fail "pg_dumpall failed"
 elif ! gunzip -c "$${DUMP}" | grep -c "workflow_entity" >/dev/null; then
   fail "dump is unreadable or has no workflow_entity table"
@@ -1058,10 +1068,14 @@ fi
 
 # 2. Workflows as one JSON file each, also when the dump failed: readable
 #    and importable without a Postgres restore (Runbook 7.2).
+#    This is a second n8n process next to the running one, so it gets a smaller
+#    heap. n8n 2.50.21 crashes here with 128 MB and works with 160 (2026-12-30).
 WF="$${WORK}/workflows-$${STAMP}.tar.gz"
+# Looked up after the lock: a restore stops n8n while it holds the lock.
+N8N_CONTAINER=$(container n8n)
 if [ -z "$${N8N_CONTAINER}" ]; then
   fail "n8n container is not running - workflows not exported"
-elif ! docker exec -u node "$${N8N_CONTAINER}" sh -c \
+elif ! docker exec -u node -e NODE_OPTIONS=--max-old-space-size=256 "$${N8N_CONTAINER}" sh -c \
     'D=$(mktemp -d) && n8n export:workflow --all --separate --output="$D/" >/dev/null && tar czf - -C "$D" .; RC=$?; rm -rf "$D"; exit $RC' \
     > "$${WF}"; then
   fail "n8n export:workflow failed"

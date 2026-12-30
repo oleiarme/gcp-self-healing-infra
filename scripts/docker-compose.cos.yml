@@ -56,7 +56,12 @@ services:
       EXECUTIONS_DATA_SAVE_ON_SUCCESS: none
       EXECUTIONS_DATA_SAVE_ON_ERROR: all
       EXECUTIONS_DATA_PRUNE: "true"
-      EXECUTIONS_DATA_MAX_AGE_HISTORY: 24
+      EXECUTIONS_DATA_MAX_AGE: 24
+      # n8n 2 keeps attachments in files by default. This container has no volume:
+      # a recreated VM would lose them, and the backup would not contain them.
+      # The second line is for a rollback: n8n 1 has no "database" mode without it.
+      N8N_DEFAULT_BINARY_DATA_MODE: database
+      N8N_AVAILABLE_BINARY_DATA_MODES: filesystem,database
       # n8n 2 always runs Code nodes in a separate runner process. The runner logs
       # in with a one-time token, valid 30 s by default. On this slow VM it starts
       # later than that, is refused and restarts in a loop (likely the 2026-05-08 outage).

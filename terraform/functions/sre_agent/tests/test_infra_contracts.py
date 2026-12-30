@@ -459,25 +459,119 @@ def test_telegram_health_alert_email_only_cf_lifecycle_and_ram_alert():
 
 
 
-def _n8n_tuning(compose_text: str) -> dict[str, str]:
-    """Runner and heap settings in the `environment:` map of the n8n service."""
-    service = re.search(r"^  n8n:\n((?:    .*\n|\n)+)", compose_text, re.M)
+def _compose_heredoc() -> str:
+    """The compose copy inside startup_cos.sh, as Terraform gets it."""
+    m = re.search(
+        r"<<'COMPOSEFILE'[^\n]*\n(.*?\n)COMPOSEFILE$", _read(SCRIPTS / "startup_cos.sh"), re.S | re.M
+    )
+    assert m is not None, "COMPOSEFILE heredoc missing in startup_cos.sh"
+    return m.group(1)
+
+
+# docker-compose.cos.yml has defaults, so it also works without an .env file.
+COMPOSE_DEFAULTS = {
+    "DB_NAME": "n8n",
+    "DB_USER": "n8n",
+    "DB_HOST": "postgres",
+    "DB_PORT": "5432",
+    "N8N_PUBLIC_HOST": "n8n.example.com",
+}
+
+
+def _compose_lines(text: str) -> list[str]:
+    """Compose text without comments, blank lines and the intended differences:
+    COMPOSE_DEFAULTS and quotes around a lone variable."""
+    for name, default in COMPOSE_DEFAULTS.items():
+        text = text.replace(f"${{{name}:-{default}}}", f"${{{name}}}")
+    text = re.sub(r'"(\$\{\w+\})"', r"\1", text)
+    lines = (re.sub(r"(^|\s)#.*", "", line).rstrip() for line in text.splitlines())
+    return [line for line in lines if line]
+
+
+def test_the_two_compose_copies_are_the_same():
+    """Production runs the copy inside startup_cos.sh. A setting changed only in
+    docker-compose.cos.yml would never reach the VM."""
+    heredoc = _compose_heredoc()
+    # Terraform fills in a single "${...}"; Compose variables need "$${...}".
+    assert set(re.findall(r"(?<!\$)\$\{([^}]*)\}", heredoc)) == {"db_host", "db_port"}
+    # First the Terraform values: a wrongly escaped "$${db_host}" must stay different.
+    heredoc = re.sub(r"(?<!\$)\$\{(db_host|db_port)\}", lambda m: f"${{{m[1].upper()}}}", heredoc)
+    heredoc = heredoc.replace("$${", "${")
+    assert _compose_lines(heredoc) == _compose_lines(_read(SCRIPTS / "docker-compose.cos.yml"))
+
+
+def _n8n_env() -> dict[str, str]:
+    """The `environment:` map of the n8n service on the VM."""
+    text = "\n".join(_compose_lines(_compose_heredoc())) + "\n"
+    service = re.search(r"^  n8n:\n((?:    .*\n)+)", text, re.M)
     assert service is not None, "n8n service not found"
     env = re.search(r"^    environment:\n((?:      .*\n)+)", service.group(1), re.M)
     assert env is not None, "n8n environment not found"
-    pairs = re.findall(r"^      (N8N_RUNNERS_\w+|NODE_OPTIONS): *(.+?) *$", env.group(1), re.M)
+    pairs = re.findall(r"^      (\w+): *(.+)$", env.group(1), re.M)
+    assert len(pairs) == len(dict(pairs)), "a setting is listed twice"
     return {key: value.strip("\"'") for key, value in pairs}
+
+
+def test_n8n_attachments_survive_a_vm_recreate():
+    """The n8n container has no volume, and n8n 2 keeps attachments in files by
+    default: a recreated VM loses them. In the database they are also in the
+    backup. n8n 1 needs the second setting, or a rollback breaks attachments."""
+    env = _n8n_env()
+    assert env["N8N_DEFAULT_BINARY_DATA_MODE"] == "database"
+    assert "database" in env["N8N_AVAILABLE_BINARY_DATA_MODES"].split(",")
+
+
+def test_execution_history_is_kept_for_one_day():
+    """Attachments are part of the execution data. The old name with _HISTORY is
+    not an n8n setting: n8n ignored it and kept the data for 14 days."""
+    env = _n8n_env()
+    assert env["EXECUTIONS_DATA_MAX_AGE"] == "24"
+    assert "EXECUTIONS_DATA_MAX_AGE_HISTORY" not in env
+
+
+def test_backup_skips_the_databases_of_a_restore():
+    """restore_n8n_db.sh works in n8n_* databases. In a dump they would double the
+    size, and the dump could not be restored (reproduced 2026-12-30)."""
+    startup = _read(SCRIPTS / "startup_cos.sh")
+    assert 'pg_dumpall -U "${db_user}" --exclude-database="${db_name}_*"' in startup
+    # The same lock: a rename during the dump could slip past the pattern.
+    assert startup.index("exec 9>/run/n8n-db.lock") < startup.index("! flock -w") < startup.index("pg_dumpall -U")
+    # A restore stops n8n while it holds the lock: an earlier lookup finds nothing.
+    assert startup.index("! flock -w") < startup.index("N8N_CONTAINER=$(container n8n)")
+    assert "/run/n8n-db.lock" in _read(SCRIPTS / "restore_n8n_db.sh")
+    names = re.findall(r"^(?:LOADING|RESTORED|PREVIOUS)=(\w+)$", _read(SCRIPTS / "restore_n8n_db.sh"), re.M)
+    assert len(names) == 3 and all(name.startswith("n8n_") for name in names)
+
+
+def test_autohealing_waits_longer_than_an_n8n_restart():
+    """n8n 2 takes about 4 minutes to start on the VM. With the old limit of 70 s
+    the MIG recreated the VM while Docker was already restarting n8n."""
+    hc = _extract_hcl_block(_read(TF / "main.tf"), r'resource\s+"google_compute_health_check"\s+"hc"')
+    interval, failures = (
+        int(re.search(rf"^\s*{key}\s*=\s*(\d+)", hc, re.M).group(1))
+        for key in ("check_interval_sec", "unhealthy_threshold")
+    )
+    start_period = int(re.search(r"start_period: (\d+)s", _compose_heredoc()).group(1))
+    # The first failure can come right after the stop.
+    assert interval * (failures - 1) >= start_period
+
+
+def test_backup_export_has_its_own_small_heap():
+    """The daily export is a second n8n process next to the running one. Without
+    its own limit it inherits the 448 MB of the server. It crashes with 128 MB."""
+    m = re.search(
+        r"docker exec -u node -e NODE_OPTIONS=--max-old-space-size=(\d+) .*\\\n.*n8n export:workflow",
+        _read(SCRIPTS / "startup_cos.sh"),
+    )
+    assert m is not None, "n8n export:workflow has no heap limit"
+    assert 192 <= int(m.group(1)) <= 320
 
 
 def test_n8n_runner_settings_fit_a_slow_small_vm():
     """n8n 2 gives its Code-node runner a 30 s login token by default. With a
     slow CPU the runner starts later, is refused and restarts in a loop, so
     Code nodes never run (reproduced 2026-12-30; likely the 2026-05-08 outage)."""
-    startup_text = _read(SCRIPTS / "startup_cos.sh")
-    m = re.search(r"<<'COMPOSEFILE'[^\n]*\n(.*?\n)COMPOSEFILE$", startup_text, re.S | re.M)
-    assert m is not None, "COMPOSEFILE heredoc missing in startup_cos.sh"
-    env = _n8n_tuning(m.group(1))
-    assert env == _n8n_tuning(_read(SCRIPTS / "docker-compose.cos.yml")), "the two compose copies differ"
+    env = _n8n_env()
     assert "N8N_RUNNERS_ENABLED" not in env, "n8n 2 ignores this switch"
 
     ttl = int(env["N8N_RUNNERS_GRANT_TOKEN_TTL"])
@@ -493,4 +587,5 @@ def test_n8n_runner_settings_fit_a_slow_small_vm():
     heap = re.fullmatch(r"--max-old-space-size=(\d+)", env["NODE_OPTIONS"])
     assert heap is not None, "n8n heap has no limit"
     assert 384 <= int(heap.group(1)) <= 512
-    assert int(env["N8N_RUNNERS_MAX_OLD_SPACE_SIZE"]) <= 256
+    # 0 would mean "no limit" for Node.
+    assert 128 <= int(env["N8N_RUNNERS_MAX_OLD_SPACE_SIZE"]) <= 256
