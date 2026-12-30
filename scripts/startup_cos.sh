@@ -351,8 +351,21 @@ services:
       # in with a one-time token, valid 30 s by default. On this slow VM it starts
       # later than that, is refused and restarts in a loop (likely the 2026-05-08 outage).
       N8N_RUNNERS_GRANT_TOKEN_TTL: 600
-      # Seconds a Code node waits for the runner while it is still starting.
-      N8N_RUNNERS_TASK_REQUEST_TIMEOUT: 300
+      # Seconds a Code node waits for the runner while it is still starting. Not
+      # shorter than the token lifetime, or a Code node gives up on a runner that
+      # can still connect.
+      N8N_RUNNERS_TASK_REQUEST_TIMEOUT: 600
+      # n8n kills a runner that is slow to answer (defaults: 2 s to accept a task,
+      # 30 s between heartbeats). A swapping VM can be that slow while healthy.
+      N8N_RUNNERS_TASK_ACCEPT_TIMEOUT: 30
+      N8N_RUNNERS_HEARTBEAT_INTERVAL: 90
+      # The VM has 966 MB of RAM for all containers: one Code task at a time, and
+      # a heap limit in MB for the runner and for n8n itself. The runner does not
+      # inherit NODE_OPTIONS. n8n used up to 323 MB of heap with a trivial workflow
+      # (test 2026-12-30): do not set its limit much lower.
+      N8N_RUNNERS_MAX_CONCURRENCY: 1
+      N8N_RUNNERS_MAX_OLD_SPACE_SIZE: 192
+      NODE_OPTIONS: --max-old-space-size=448
       N8N_HOST: $${N8N_PUBLIC_HOST}
       N8N_PROTOCOL: https
       WEBHOOK_URL: https://$${N8N_PUBLIC_HOST}/

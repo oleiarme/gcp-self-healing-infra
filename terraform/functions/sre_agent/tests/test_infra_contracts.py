@@ -459,12 +459,38 @@ def test_telegram_health_alert_email_only_cf_lifecycle_and_ram_alert():
 
 
 
-def test_n8n_runner_token_outlives_a_slow_start():
+def _n8n_tuning(compose_text: str) -> dict[str, str]:
+    """Runner and heap settings in the `environment:` map of the n8n service."""
+    service = re.search(r"^  n8n:\n((?:    .*\n|\n)+)", compose_text, re.M)
+    assert service is not None, "n8n service not found"
+    env = re.search(r"^    environment:\n((?:      .*\n)+)", service.group(1), re.M)
+    assert env is not None, "n8n environment not found"
+    pairs = re.findall(r"^      (N8N_RUNNERS_\w+|NODE_OPTIONS): *(.+?) *$", env.group(1), re.M)
+    return {key: value.strip("\"'") for key, value in pairs}
+
+
+def test_n8n_runner_settings_fit_a_slow_small_vm():
     """n8n 2 gives its Code-node runner a 30 s login token by default. With a
     slow CPU the runner starts later, is refused and restarts in a loop, so
     Code nodes never run (reproduced 2026-12-30; likely the 2026-05-08 outage)."""
-    for name in ("docker-compose.cos.yml", "startup_cos.sh"):
-        text = _read(SCRIPTS / name)
-        ttl = re.search(r"^\s*N8N_RUNNERS_GRANT_TOKEN_TTL: (\d+)$", text, re.M)
-        assert ttl and int(ttl.group(1)) >= 300, name
-        assert "N8N_RUNNERS_ENABLED" not in text, f"{name}: n8n 2 ignores this switch"
+    startup_text = _read(SCRIPTS / "startup_cos.sh")
+    m = re.search(r"<<'COMPOSEFILE'[^\n]*\n(.*?\n)COMPOSEFILE$", startup_text, re.S | re.M)
+    assert m is not None, "COMPOSEFILE heredoc missing in startup_cos.sh"
+    env = _n8n_tuning(m.group(1))
+    assert env == _n8n_tuning(_read(SCRIPTS / "docker-compose.cos.yml")), "the two compose copies differ"
+    assert "N8N_RUNNERS_ENABLED" not in env, "n8n 2 ignores this switch"
+
+    ttl = int(env["N8N_RUNNERS_GRANT_TOKEN_TTL"])
+    assert ttl >= 600
+    # A Code node must not give up while the runner can still log in.
+    assert int(env["N8N_RUNNERS_TASK_REQUEST_TIMEOUT"]) >= ttl
+    # The defaults (2 s, 30 s) kill a runner that is only slow from swapping.
+    assert int(env["N8N_RUNNERS_TASK_ACCEPT_TIMEOUT"]) >= 10
+    assert int(env["N8N_RUNNERS_HEARTBEAT_INTERVAL"]) >= 60
+    # 966 MB of RAM for all containers: both heaps need a limit. n8n alone used
+    # 323 MB of heap with a trivial workflow, so a low limit crashes it.
+    assert env["N8N_RUNNERS_MAX_CONCURRENCY"] == "1"
+    heap = re.fullmatch(r"--max-old-space-size=(\d+)", env["NODE_OPTIONS"])
+    assert heap is not None, "n8n heap has no limit"
+    assert 384 <= int(heap.group(1)) <= 512
+    assert int(env["N8N_RUNNERS_MAX_OLD_SPACE_SIZE"]) <= 256

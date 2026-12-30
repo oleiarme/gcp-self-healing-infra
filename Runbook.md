@@ -412,7 +412,8 @@ gcloud storage ls -l gs://$BACKUP_BUCKET/ | sort -k2 | tail -4
 gcloud logging read 'logName:"logs/n8n_backup"' --freshness=3d --limit=5   --format="value(timestamp,severity,textPayload)"
 
 # Trigger a backup now, and see its result
-gcloud compute ssh $INSTANCE --zone=us-central1-a --tunnel-through-iap   --command="sudo systemctl start n8n-backup.service; sudo journalctl -u n8n-backup.service -n 30 --no-pager"
+gcloud compute ssh $INSTANCE --zone=us-central1-a --tunnel-through-iap   --command="sudo systemctl start n8n-backup.service; RC=\$?; sudo journalctl -u n8n-backup.service -n 30 --no-pager; exit \$RC"
+echo "backup exit code: $?"   # 0 = both files uploaded; anything else = no complete backup
 ```
 
 ### 7.2 Restore from GCS Backup
@@ -421,21 +422,51 @@ COS has no `gsutil`/`gcloud` on the host: copy the file from a workstation.
 The dump has no `DROP` statements, so restore into an empty database:
 stop n8n, drop its database, restore, start n8n.
 
-```bash
-BACKUP_FILE="backup-<stamp>.sql.gz"
-gcloud storage cp gs://$BACKUP_BUCKET/$BACKUP_FILE .
-gcloud compute scp $BACKUP_FILE $INSTANCE:/tmp/ --zone=us-central1-a --tunnel-through-iap
+**Turn autohealing off first.** From 30 minutes after boot, about 70 seconds
+without n8n are enough for the MIG to recreate the VM, also in the middle of a
+restore. n8n alone needs over 3 minutes to start.
 
+```bash
+gcloud compute instance-groups managed update n8n-mig --region=us-central1 \
+  --project=$PROJECT_ID --action-on-vm-failed-health-check=do-nothing
+# Must show onFailedHealthCheck: DO_NOTHING. If not, stop here.
+gcloud compute instance-groups managed describe n8n-mig --region=us-central1 \
+  --project=$PROJECT_ID --format="yaml(instanceLifecyclePolicy)"
+```
+
+Then restore, well before the 20:00 nightly stop. The archive is checked before
+the database is dropped: a broken file stops the script with the data in place.
+
+```bash
+# The VM name changes when the VM is recreated: always read it again.
+INSTANCE=$(gcloud compute instance-groups managed list-instances n8n-mig \
+  --region=us-central1 --project=$PROJECT_ID --format="value(instance.basename())" | head -1)
+BACKUP_FILE="backup-<stamp>.sql.gz"
+gcloud storage cp gs://$BACKUP_BUCKET/$BACKUP_FILE . &&
+gcloud compute scp $BACKUP_FILE $INSTANCE:/tmp/ --zone=us-central1-a --tunnel-through-iap &&
 gcloud compute ssh $INSTANCE --zone=us-central1-a --tunnel-through-iap --command="
-  set -e
+  set -eo pipefail
+  gzip -t /tmp/$BACKUP_FILE
+  gunzip -c /tmp/$BACKUP_FILE | grep -c 'PostgreSQL database cluster dump complete'
   sudo docker stop n8n-n8n-1
   sudo docker exec n8n-postgres-1 psql -U n8n -d postgres -c 'DROP DATABASE n8n WITH (FORCE)'
   # CREATE ROLE / CREATE DATABASE errors for objects that still exist are expected.
   gunzip -c /tmp/$BACKUP_FILE | sudo docker exec -i n8n-postgres-1 psql -q -U n8n -d postgres
   sudo docker exec n8n-postgres-1 psql -U n8n -d n8n -c 'select name, active from workflow_entity'
+  sudo docker exec n8n-postgres-1 psql -U n8n -d n8n -c 'select count(*) as credentials from credentials_entity'
   sudo docker start n8n-n8n-1
   rm -f /tmp/$BACKUP_FILE
 "
+```
+
+Check that the workflows and the number of credentials are right. If the script
+stopped after `DROP DATABASE`, run it again: the backup is still in the bucket.
+
+**Turn autohealing on again** when `sudo docker ps` shows n8n as `healthy`:
+
+```bash
+gcloud compute instance-groups managed update n8n-mig --region=us-central1 \
+  --project=$PROJECT_ID --action-on-vm-failed-health-check=default-action
 ```
 
 Credentials in the dump stay encrypted with `N8N_ENCRYPTION_KEY`; a restore
@@ -551,8 +582,9 @@ sudo mv /mnt/disks/n8n-data/postgres17 /mnt/disks/n8n-data/postgres17.old
 ### 7.8 n8n 1 to 2: Upgrade and Rollback
 
 n8n 2 changes the database on its first start. Run a backup (§7.1) right before
-the deploy. Do not use App Deploy (§4) for this step: it changes only the image,
-and n8n 2 also needs the `N8N_RUNNERS_*` settings from the compose file.
+the deploy: its exit code must be 0. Write down the name of its
+`backup-<stamp>.sql.gz`, the rollback needs it. Do not use App Deploy (§4) for
+this step: it changes only the image, and n8n 2 also needs the `N8N_RUNNERS_*` settings from the compose file.
 
 **Check after the deploy:** `sudo docker logs n8n-n8n-1 2>&1 | grep -i runner` must
 not show `Failed to connect to n8n task broker`. If it does, raise
@@ -561,8 +593,14 @@ not show `Failed to connect to n8n task broker`. If it does, raise
 **Roll back:** the old image alone is not enough. n8n 1.123.113 starts on the
 upgraded database, but it did not run workflows there (test 2026-12-30).
 
-1. Revert the pull request that set `n8n_image` to 2.x, and deploy.
-2. Restore the backup made before the upgrade (§7.2). Changes made after it are lost.
+1. Turn autohealing off (first command in §7.2).
+2. Revert the pull request that set `n8n_image` to 2.x, and deploy. The VM is
+   recreated under a new name. If its startup reports a failure because n8n 1
+   cannot use the upgraded database, go on: the restore only needs Postgres.
+3. Restore the backup made before the upgrade (§7.2). Use the name you wrote
+   down, not the latest backup: a later one holds the n8n 2 database. Changes
+   made after the upgrade are lost.
+4. Check that a workflow runs, then turn autohealing on again (last command in §7.2).
 
 ---
 
