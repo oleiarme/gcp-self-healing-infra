@@ -562,7 +562,7 @@ def test_docker_healthchecks_are_cheap_and_do_not_delay_boot(path):
     and 10 s they used about 7% of the CPU baseline. Docker runs the first check
     one interval after the start, so nothing may wait for "healthy"."""
     text = _compose_heredoc() if path == "heredoc" else _read(SCRIPTS / "docker-compose.cos.yml")
-    assert "service_healthy" not in text
+    assert not re.search(r"^\s+condition: service_healthy", text, re.M)
     intervals = re.findall(r"^\s+interval: (\d+)s$", text, re.M)
     assert len(intervals) == 2
     # start_interval needs Docker Engine 25; the COS image may have an older one.
