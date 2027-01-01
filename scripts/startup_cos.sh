@@ -1037,6 +1037,85 @@ log_result() { # severity, text
     "https://logging.googleapis.com/v2/entries:write" || echo "❌ Error: could not write the result to Cloud Logging" >&2
 }
 
+# The same files as "n8n export:workflow", read straight from Postgres: a second
+# n8n process costs ~250 MB and ~12 s on this VM. The query names its columns,
+# so it first compares the schema with the one it was written for. After any
+# change (an n8n upgrade) it prints nothing and the n8n command below runs.
+workflows_sql() {
+  cat <<'EXPORTSQL'
+BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
+SELECT coalesce(string_agg(line, E'\n' ORDER BY line COLLATE "C") = concat_ws(E'\n',
+  'project createdAt:timestamptz creatorId:uuid customTelemetryTags:json description:varchar icon:json id:varchar name:varchar type:varchar updatedAt:timestamptz',
+  'shared_workflow createdAt:timestamptz projectId:varchar role:text updatedAt:timestamptz workflowId:varchar',
+  'tag_entity createdAt:timestamptz id:varchar name:varchar updatedAt:timestamptz',
+  'workflow_entity active:bool activeVersionId:varchar connections:json createdAt:timestamptz description:text id:varchar isArchived:bool meta:json name:varchar nodeGroups:json nodes:json parentFolderId:varchar pinData:json settings:json sourceWorkflowId:varchar staticData:json triggerCount:int4 updatedAt:timestamptz versionCounter:int4 versionId:bpchar',
+  'workflow_history authors:varchar autosaved:bool connections:json createdAt:timestamptz description:text isDisposable:bool name:varchar nodeGroups:json nodes:json settings:json updatedAt:timestamptz versionId:varchar workflowId:varchar',
+  'workflows_tags tagId:varchar workflowId:varchar'), false) AS known
+FROM (SELECT table_name || ' ' || string_agg(column_name || ':' || udt_name, ' ' ORDER BY column_name COLLATE "C") AS line
+      FROM information_schema.columns
+      WHERE table_schema = current_schema()
+        AND table_name IN ('project', 'shared_workflow', 'tag_entity', 'workflow_entity', 'workflow_history', 'workflows_tags')
+      GROUP BY table_name) t \gset
+\if :known
+-- First line: how many files must follow. Then: file name, tab, JSON.
+SELECT count(*) FROM workflow_entity;
+-- An id with a slash or a control character must not become a path.
+-- translate(): JSON allows no raw tab or line break inside a string, so only
+-- the spacing of stored json columns changes.
+WITH ts AS (SELECT 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'::text f)
+SELECT CASE WHEN w.id ~ '[/[:cntrl:]]'
+    THEN regexp_replace(w.id, '[/[:cntrl:]]', '_', 'g') || '~' || md5(w.id)
+    ELSE w.id END || E'\t' || translate(json_build_object(
+ 'updatedAt',to_char(w."updatedAt" AT TIME ZONE 'UTC',ts.f),
+ 'createdAt',to_char(w."createdAt" AT TIME ZONE 'UTC',ts.f),
+ 'id',w.id,'name',w.name,'description',w.description,'active',w.active,'isArchived',w."isArchived",
+ 'nodes',COALESCE(h.nodes,w.nodes),'connections',COALESCE(h.connections,w.connections),
+ 'settings',w.settings,'staticData',w."staticData",'meta',w.meta,
+ 'nodeGroups',COALESCE(h."nodeGroups",w."nodeGroups"),'pinData',w."pinData",
+ 'versionId',COALESCE(h."versionId",w."versionId"),'activeVersionId',w."activeVersionId",
+ 'versionCounter',w."versionCounter",'triggerCount',w."triggerCount",'sourceWorkflowId',w."sourceWorkflowId",
+ 'tags',COALESCE((SELECT json_agg(json_build_object(
+     'updatedAt',to_char(t."updatedAt" AT TIME ZONE 'UTC',ts.f),
+     'createdAt',to_char(t."createdAt" AT TIME ZONE 'UTC',ts.f),'id',t.id,'name',t.name))
+   FROM workflows_tags wt JOIN tag_entity t ON t.id=wt."tagId" WHERE wt."workflowId"=w.id),'[]'::json),
+ 'shared',COALESCE((SELECT json_agg(json_build_object(
+     'updatedAt',to_char(s."updatedAt" AT TIME ZONE 'UTC',ts.f),
+     'createdAt',to_char(s."createdAt" AT TIME ZONE 'UTC',ts.f),
+     'role',s.role,'workflowId',s."workflowId",'projectId',s."projectId",
+     'project',json_build_object(
+       'updatedAt',to_char(p."updatedAt" AT TIME ZONE 'UTC',ts.f),
+       'createdAt',to_char(p."createdAt" AT TIME ZONE 'UTC',ts.f),
+       'id',p.id,'name',p.name,'type',p.type,'icon',p.icon,'description',p.description,
+       'customTelemetryTags',p."customTelemetryTags",'creatorId',p."creatorId")))
+   FROM shared_workflow s JOIN project p ON p.id=s."projectId" WHERE s."workflowId"=w.id),'[]'::json),
+ 'versionMetadata',CASE WHEN h."versionId" IS NULL THEN NULL ELSE json_build_object('name',h.name,'description',h.description) END
+)::text, E'\t\n\r', '   ')
+FROM workflow_entity w CROSS JOIN ts
+LEFT JOIN workflow_history h ON h."workflowId"=w.id AND h."versionId"=w."versionId";
+\endif
+EXPORTSQL
+}
+
+# Fails on a SQL error, a changed schema, no workflows or a wrong file count.
+# The files stay under WORK, which the exit trap removes.
+sql_export() { # output archive
+  local dir="$${WORK}/sql"
+  mkdir "$${dir}" || return 1
+  workflows_sql |
+    docker exec -i "$${PG_CONTAINER}" psql -X -q -At -v ON_ERROR_STOP=1 -v FETCH_COUNT=100 \
+      -U "${db_user}" -d "${db_name}" |
+    awk -v dir="$${dir}" '
+      NR == 1 { want = $0; next }
+      { tab = index($0, "\t"); name = substr($0, 1, tab - 1)
+        if (tab < 2 || index(name, "/") || name in seen) { bad = 1; exit }
+        seen[name] = 1; file = dir "/" name ".json"
+        print substr($0, tab + 1) > file
+        if (close(file) != 0) { bad = 1; exit }
+        n++ }
+      END { if (bad || !n || n != want) exit 1 }' &&
+    tar czf "$1" -C "$${dir}" .
+}
+
 echo "Starting n8n backup to GCS bucket: $${BACKUP_BUCKET}"
 
 # Compose names the containers n8n-<service>-1; the old "docker exec
@@ -1054,7 +1133,9 @@ DUMP="$${WORK}/backup-$${STAMP}.sql.gz"
 # restore_n8n_db.sh takes the same lock: its half-done databases must not get
 # into the dump.
 exec 9>/run/n8n-db.lock
+LOCKED=1
 if ! flock -w 300 9; then
+  LOCKED=""
   fail "a database restore is running (or flock failed) - no dump"
 elif [ -z "$${PG_CONTAINER}" ]; then
   fail "postgres container is not running"
@@ -1068,18 +1149,26 @@ fi
 
 # 2. Workflows as one JSON file each, also when the dump failed: readable
 #    and importable without a Postgres restore (Runbook 7.2).
-#    This is a second n8n process next to the running one, so it gets a smaller
+#    Read with SQL. If that fails (or a restore holds the database), n8n exports:
+#    a second process next to the running one, so it gets a smaller
 #    heap. n8n 2.50.21 crashes here with 128 MB and works with 160 (2026-12-30).
 WF="$${WORK}/workflows-$${STAMP}.tar.gz"
+EXPORTED=""
 # Looked up after the lock: a restore stops n8n while it holds the lock.
 N8N_CONTAINER=$(container n8n)
 if [ -z "$${N8N_CONTAINER}" ]; then
   fail "n8n container is not running - workflows not exported"
+elif [ -n "$${LOCKED}" ] && sql_export "$${WF}"; then
+  EXPORTED="SQL"
 elif ! docker exec -u node -e NODE_OPTIONS=--max-old-space-size=256 "$${N8N_CONTAINER}" sh -c \
     'D=$(mktemp -d) && n8n export:workflow --all --separate --output="$D/" >/dev/null && tar czf - -C "$D" .; RC=$?; rm -rf "$D"; exit $RC' \
     > "$${WF}"; then
   fail "n8n export:workflow failed"
 else
+  EXPORTED="n8n CLI"
+fi
+if [ -n "$${EXPORTED}" ]; then
+  echo "Workflows exported via $${EXPORTED}"
   upload "$${WF}" "workflows-$${STAMP}.tar.gz"
 fi
 
@@ -1088,7 +1177,7 @@ if [ -n "$${ERRORS}" ]; then
   exit 1
 fi
 # Real object names: a retried upload has a -retryN name.
-log_result INFO "n8n backup ok: $${UPLOADED}"
+log_result INFO "n8n backup ok: $${UPLOADED} (workflows via $${EXPORTED})"
 BACKUPSCRIPT
 
 chmod +x "/var/lib/docker/compose/n8n/n8n-backup.sh"
