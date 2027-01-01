@@ -314,9 +314,12 @@ services:
       POSTGRES_PASSWORD: $${DB_PASSWORD}
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U $${DB_USER} -d $${DB_NAME}"]
-      interval: 5s
+      # Every check is a "docker exec": about 70 ms of CPU on a 0.25 vCPU VM.
+      # Only "docker ps" shows the result, so check rarely. A dependency with
+      # "condition: service_healthy" would wait one whole interval at boot.
+      interval: 60s
       timeout: 3s
-      retries: 5
+      retries: 3
     volumes:
       - $${DATA_DIR}/postgres17:/var/lib/postgresql/data
     logging:
@@ -381,13 +384,15 @@ services:
       N8N_PROXY_HOPS: 1
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:5678/healthz || exit 1"]
-      interval: 10s
+      # Same cost as above (about 60 ms). The MIG health check (:8080) and the
+      # uptime checks detect a dead n8n; they do not read this status.
+      interval: 120s
       timeout: 5s
-      retries: 5
+      retries: 3
       start_period: 420s
     depends_on:
       postgres:
-        condition: service_healthy
+        condition: service_started
     logging:
       driver: "json-file"
       options:
@@ -434,7 +439,7 @@ services:
       BOOTSTRAP_WINDOW_SECONDS: "1800"
     depends_on:
       postgres:
-        condition: service_healthy
+        condition: service_started
     logging:
       driver: "json-file"
       options:

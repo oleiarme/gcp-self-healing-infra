@@ -556,6 +556,21 @@ def test_autohealing_waits_longer_than_an_n8n_restart():
     assert interval * (failures - 1) >= start_period
 
 
+@pytest.mark.parametrize("path", ["heredoc", "file"])
+def test_docker_healthchecks_are_cheap_and_do_not_delay_boot(path):
+    """Each check is a docker exec (about 70 ms of CPU) on a 0.25 vCPU VM: at 5 s
+    and 10 s they used about 7% of the CPU baseline. Docker runs the first check
+    one interval after the start, so nothing may wait for "healthy"."""
+    text = _compose_heredoc() if path == "heredoc" else _read(SCRIPTS / "docker-compose.cos.yml")
+    assert "service_healthy" not in text
+    intervals = re.findall(r"^\s+interval: (\d+)s$", text, re.M)
+    assert len(intervals) == 2
+    # start_interval needs Docker Engine 25; the COS image may have an older one.
+    assert "start_interval:" not in text
+    checks_per_day = sum(86400 / int(seconds) for seconds in intervals)
+    assert checks_per_day <= 2200
+
+
 def test_backup_export_has_its_own_small_heap():
     """The daily export is a second n8n process next to the running one. Without
     its own limit it inherits the 448 MB of the server. It crashes with 128 MB."""
