@@ -399,7 +399,10 @@ variable (that one only names the `-logs` buckets). Get it from Terraform:
 `BACKUP_BUCKET=$(terraform -chdir=terraform output -raw backup_bucket)`.
 
 - `backup-<stamp>.sql.gz` — `pg_dumpall` (workflows, encrypted credentials, history);
-- `workflows-<stamp>.tar.gz` — one JSON per workflow (`n8n export:workflow --all --separate`).
+- `workflows-<stamp>.tar.gz` — one JSON per workflow, in the
+  `n8n export:workflow --all --separate` format. It is read with SQL; after a schema change
+  (n8n upgrade), a SQL error or with no workflows, the n8n command runs instead. The log
+  entry ends with `(workflows via SQL)` or `(workflows via n8n CLI)`.
 
 Each run writes one entry to the `n8n_backup` log; a failed run writes
 `CRITICAL: n8n backup failed - <step>` and fires the alert "n8n daily backup failed".

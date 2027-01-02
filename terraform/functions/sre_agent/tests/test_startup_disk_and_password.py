@@ -266,5 +266,5 @@ printf 200
     ]
     # The "backup ok" log line names the objects that really exist.
     assert "UPLOADED=backup-20261207T193000-retry2.sql.gz, workflows-20261207T193000.tar.gz" in out
-    assert 'log_result INFO "n8n backup ok: $${UPLOADED}"' in _read_startup()
+    assert 'log_result INFO "n8n backup ok: $${UPLOADED} (workflows via $${EXPORTED})"' in _read_startup()
     assert "--retry" not in upload, "curl must not retry under the same name"
