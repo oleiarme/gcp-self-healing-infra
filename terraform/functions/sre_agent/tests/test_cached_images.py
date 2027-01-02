@@ -110,7 +110,9 @@ def test_mutable_tag_is_pulled_even_when_present(tmp_path, primary):
 @needs_bash
 def test_mutable_fallback_is_not_taken_from_disk(tmp_path):
     fallback = "docker.io/n8nio/n8n:latest"
-    assert _pull(tmp_path, fallback=fallback, present=[fallback])[:3] == (0, MIRROR, [MIRROR])
+    for primary in (MIRROR, UPSTREAM):
+        pulled = _pull(tmp_path, primary=primary, fallback=fallback, present=[fallback])[:3]
+        assert pulled[:2] == (0, primary) and pulled[2][-1] == primary
 
 
 @needs_bash
