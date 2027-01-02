@@ -399,7 +399,10 @@ variable (that one only names the `-logs` buckets). Get it from Terraform:
 `BACKUP_BUCKET=$(terraform -chdir=terraform output -raw backup_bucket)`.
 
 - `backup-<stamp>.sql.gz` — `pg_dumpall` (workflows, encrypted credentials, history);
-- `workflows-<stamp>.tar.gz` — one JSON per workflow (`n8n export:workflow --all --separate`).
+- `workflows-<stamp>.tar.gz` — one JSON per workflow, in the
+  `n8n export:workflow --all --separate` format. It is read with SQL; after a schema change
+  (n8n upgrade), a SQL error or with no workflows, the n8n command runs instead. The log
+  entry ends with `(workflows via SQL)` or `(workflows via n8n CLI)`.
 
 Each run writes one entry to the `n8n_backup` log; a failed run writes
 `CRITICAL: n8n backup failed - <step>` and fires the alert "n8n daily backup failed".
@@ -677,6 +680,95 @@ the VM is stopped again, also in the middle of a restore.
 
 For the upgrade of 2026-12-30 the last backup before n8n 2 is
 `backup-20261230T121854.sql.gz` (kept 30 days, then 30 more as an old version).
+
+### 7.9 n8n 2 to 3: Upgrade and Rollback
+
+n8n 3 changes the database on its first start. Merge between 08:45 and 14:00
+Lisbon, so that a rollback also fits before 18:30. Do not use App Deploy (§4): if
+n8n is not healthy in time, it puts back only the old image, on a database that
+n8n 3 has already changed.
+
+**Before the merge**
+
+1. In n8n open **Settings > Migration Report**, refresh it and check both tabs.
+   Findings in a workflow that is switched on must be fixed first. n8n 3.7.8 does
+   not have this report any more.
+2. Set `INSTANCE` and `vm` as in §7.2 step 2 and write down the version, the
+   number of migrations, the workflows and the number of credentials:
+
+   ```bash
+   check_n8n() {
+     vm "sudo docker exec n8n-n8n-1 n8n --version"
+     vm "sudo docker exec n8n-postgres-1 psql -X -U n8n -d n8n -Atc 'SELECT count(*) FROM migrations' \
+       -c 'SELECT name, active FROM workflow_entity ORDER BY name' -c 'SELECT count(*) FROM credentials_entity'"
+   }
+   check_n8n
+   ```
+
+3. Run a backup (§7.1): its exit code must be 0. Write down the name of its
+   `backup-<stamp>.sql.gz`, the rollback needs it.
+4. `gh variable list` and `gh variable list --env production` must not show
+   `TF_VAR_n8n_image` or `TF_VAR_n8n_image_tag`: they would override the version
+   in the pull request.
+
+**After the deploy**
+
+1. A green deploy does not mean that the new VM is ready. Run the two `wait-until`
+   commands from §7.8 step 3.
+2. `/healthz` answers before the migrations end. Wait until this prints
+   `{"status":"ok"}`, at most 40 minutes after the VM start:
+
+   ```bash
+   vm "sudo docker exec n8n-n8n-1 wget -qO- http://127.0.0.1:5678/healthz/readiness"
+   ```
+
+3. Run `check_n8n` again. The version must be 3.7.8 and there must be 36 more
+   migrations; the workflows, their `active` state and the number of credentials
+   must be the same.
+4. The first command must print 0 (restarts), the second must show no failed
+   migration, activation or runner:
+
+   ```bash
+   vm "sudo docker inspect -f '{{.RestartCount}}' n8n-n8n-1"
+   vm "sudo docker logs --tail 50 n8n-n8n-1"
+   ```
+
+5. Open the editor in a browser: n8n 3 blocks scripts that a proxy such as
+   Cloudflare adds to the page.
+6. Check that a workflow with a Code node and one that uses a credential run, and
+   that a new backup ends with exit code 0.
+
+**Roll back** if n8n restarts in a loop, if step 2 does not finish in time, or if
+migrations, credentials or Code nodes fail. If only the backup fails, n8n can stay
+on: fix the backup before 19:30.
+
+Follow the rollback steps in §7.8, with three differences:
+
+- After step 1 (autohealing off), stop n8n and switch off all workflows. n8n
+  2.50.21 does run workflows on the n8n 3 database, and would process mail before
+  the restore. The backup brings the workflows back switched on. Go on only if
+  this prints `UPDATE` and then 0; if not, fix the reason and repeat it. In a new
+  terminal first set `INSTANCE` and `vm` (§7.2 step 2).
+
+  ```bash
+  vm "sudo docker stop n8n-n8n-1" &&
+  vm "sudo docker exec n8n-postgres-1 psql -X -v ON_ERROR_STOP=1 -U n8n -d n8n \
+    -c 'UPDATE workflow_entity SET active = false, \"activeVersionId\" = NULL' \
+    -Atc 'SELECT count(*) FROM workflow_entity WHERE active OR \"activeVersionId\" IS NOT NULL'"
+  ```
+
+- The image defaults in step 2 are:
+
+  ```text
+  n8n_image      docker.io/n8nio/n8n:2.50.21@sha256:6883eff5bdbad2c821ee7be3bde9098a5f54e9b37cfd75548e4391a5d0d428dc
+  n8n_image_tag  2.50.21
+  ```
+
+- In step 4 the version for `swap` is `2.50.21`, and the backup is the one from
+  "Before the merge".
+
+Changes made after that backup are lost, and mail processed since then can be
+processed again.
 
 ---
 

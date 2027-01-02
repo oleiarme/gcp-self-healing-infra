@@ -367,6 +367,9 @@ services:
       # 30 s between heartbeats). A swapping VM can be that slow while healthy.
       N8N_RUNNERS_TASK_ACCEPT_TIMEOUT: 30
       N8N_RUNNERS_HEARTBEAT_INTERVAL: 90
+      # Seconds a Code node may run. n8n 3 lowers the default from 300 to 60, too short
+      # for a VM that swaps.
+      N8N_RUNNERS_TASK_TIMEOUT: 300
       # The VM has 966 MB of RAM for all containers: one Code task at a time, and
       # a heap limit in MB for the runner and for n8n itself. The runner does not
       # inherit NODE_OPTIONS. n8n used up to 323 MB of heap with a trivial workflow
@@ -734,11 +737,32 @@ EOF
 # ==========================================
 cd "$COMPOSE_DIR"
 
+# True if reference $1 names exact content: a digest, or an Artifact Registry
+# mirror tag ending in the first 8 hex digits of the digest of its source $2.
+is_pinned() {
+  local digest="$${2##*@sha256:}"
+  [[ "$1" =~ @sha256:[0-9a-f]{64}$ ]] && return 0
+  [[ "$digest" =~ ^[0-9a-f]{64}$ && "$1" == *"-$${digest:0:8}" ]]
+}
+
 pull_image() {
   local name="$1"
   local primary="$2"
   local fallback="$3"
   local timeout_sec="$4"
+  # The standby pool keeps the boot disk, so the image is usually there. A
+  # pinned one cannot be stale: use it without asking the registry, which
+  # may be down or hanging. The fallback is the same content as the primary.
+  if is_pinned "$primary" "$fallback"; then
+    local ref
+    for ref in "$primary" "$fallback"; do
+      if is_pinned "$ref" "$fallback" && docker image inspect "$ref" >/dev/null 2>&1; then
+        log_step "Using local $name ($ref)"
+        PULLED_IMAGE="$ref"
+        return 0
+      fi
+    done
+  fi
   log_step "Pulling $name ($primary)"
   # Up to 3 attempts: one transient AR error must not drop us to Docker Hub.
   # A timeout (exit 124) is not retried: 3 x 1800 s for n8n would outlast
@@ -787,9 +811,16 @@ N8N_TARGET="$PULLED_IMAGE"
 
 SIDECAR_TARGET="${healthz_sidecar_ar_image}"
 log_step "Pulling healthz-sidecar ($SIDECAR_TARGET)"
+# The sidecar tag is pushed again on every deploy, so always ask the registry.
+# If that fails, a local copy under a source-hash tag (deploy.yml) is the same
+# source version; "latest" may be old, so it is rebuilt.
 if ! timeout 600 docker pull "$SIDECAR_TARGET"; then
-  echo "⚠️ AR pull failed for healthz-sidecar → building locally..."
-  docker build -t "$SIDECAR_TARGET" "$COMPOSE_DIR/healthz-sidecar"
+  if [[ "$SIDECAR_TARGET" =~ :[0-9a-f]{12}$ ]] && docker image inspect "$SIDECAR_TARGET" >/dev/null 2>&1; then
+    echo "⚠️ AR pull failed for healthz-sidecar → using the local copy"
+  else
+    echo "⚠️ AR pull failed for healthz-sidecar → building locally..."
+    docker build -t "$SIDECAR_TARGET" "$COMPOSE_DIR/healthz-sidecar"
+  fi
 fi
 
 # ==========================================
@@ -1042,6 +1073,106 @@ log_result() { # severity, text
     "https://logging.googleapis.com/v2/entries:write" || echo "❌ Error: could not write the result to Cloud Logging" >&2
 }
 
+# The same files as "n8n export:workflow", read straight from Postgres: a second
+# n8n process costs ~250 MB and ~12 s on this VM. The query names its columns,
+# so it first compares the schema with the one it was written for. After any
+# change (an n8n upgrade) it prints nothing and the n8n command below runs.
+workflows_sql() {
+  cat <<'EXPORTSQL'
+BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
+SELECT coalesce(string_agg(line, E'\n' ORDER BY line COLLATE "C") = concat_ws(E'\n',
+  'project createdAt:timestamptz creatorId:uuid customTelemetryTags:json description:varchar icon:json id:varchar name:varchar type:varchar updatedAt:timestamptz',
+  'shared_workflow createdAt:timestamptz projectId:varchar role:text updatedAt:timestamptz workflowId:varchar',
+  'tag_entity createdAt:timestamptz id:varchar name:varchar updatedAt:timestamptz',
+  'workflow_entity active:bool activeVersionId:varchar connections:json createdAt:timestamptz description:text id:varchar isArchived:bool meta:json name:varchar nodeGroups:json nodes:json parentFolderId:varchar pinData:json settings:json sourceWorkflowId:varchar staticData:json triggerCount:int4 updatedAt:timestamptz versionCounter:int4 versionId:bpchar',
+  'workflow_history authors:varchar autosaved:bool connections:json createdAt:timestamptz description:text name:varchar nodeGroups:json nodes:json settings:json updatedAt:timestamptz versionId:varchar workflowId:varchar',
+  'workflows_tags tagId:varchar workflowId:varchar'), false) AS known
+FROM (SELECT table_name || ' ' || string_agg(column_name || ':' || udt_name, ' ' ORDER BY column_name COLLATE "C") AS line
+      FROM information_schema.columns
+      WHERE table_schema = current_schema()
+        AND table_name IN ('project', 'shared_workflow', 'tag_entity', 'workflow_entity', 'workflow_history', 'workflows_tags')
+      GROUP BY table_name) t \gset
+\if :known
+-- First line: how many files must follow. Then: file name, tab, JSON.
+SELECT count(*) FROM workflow_entity;
+-- An id with a slash, backslash (the import reads it as a slash) or control
+-- character must not become a path, and one
+-- with a leading dot would give a hidden file, which the import skips.
+-- translate(): JSON allows no raw tab or line break inside a string, so only
+-- the spacing of stored json columns changes.
+WITH ts AS (SELECT 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'::text f)
+SELECT CASE WHEN w.id ~ '^[.]|[/\\[:cntrl:]]'
+    THEN regexp_replace(w.id, '^[.]|[/\\[:cntrl:]]', '_', 'g') || '~' || md5(w.id)
+    ELSE w.id END || E'\t' || translate(json_build_object(
+ 'updatedAt',to_char(w."updatedAt" AT TIME ZONE 'UTC',ts.f),
+ 'createdAt',to_char(w."createdAt" AT TIME ZONE 'UTC',ts.f),
+ 'id',w.id,'name',w.name,'description',w.description,'active',w.active,'isArchived',w."isArchived",
+ 'nodes',COALESCE(h.nodes,w.nodes),'connections',COALESCE(h.connections,w.connections),
+ 'settings',w.settings,'staticData',w."staticData",'meta',w.meta,
+ 'nodeGroups',COALESCE(h."nodeGroups",w."nodeGroups"),'pinData',w."pinData",
+ 'versionId',COALESCE(h."versionId",w."versionId"),'activeVersionId',w."activeVersionId",
+ 'versionCounter',w."versionCounter",'triggerCount',w."triggerCount",'sourceWorkflowId',w."sourceWorkflowId",
+ 'tags',COALESCE((SELECT json_agg(json_build_object(
+     'updatedAt',to_char(t."updatedAt" AT TIME ZONE 'UTC',ts.f),
+     'createdAt',to_char(t."createdAt" AT TIME ZONE 'UTC',ts.f),'id',t.id,'name',t.name))
+   FROM workflows_tags wt JOIN tag_entity t ON t.id=wt."tagId" WHERE wt."workflowId"=w.id),'[]'::json),
+ 'shared',COALESCE((SELECT json_agg(json_build_object(
+     'updatedAt',to_char(s."updatedAt" AT TIME ZONE 'UTC',ts.f),
+     'createdAt',to_char(s."createdAt" AT TIME ZONE 'UTC',ts.f),
+     'role',s.role,'workflowId',s."workflowId",'projectId',s."projectId",
+     'project',json_build_object(
+       'updatedAt',to_char(p."updatedAt" AT TIME ZONE 'UTC',ts.f),
+       'createdAt',to_char(p."createdAt" AT TIME ZONE 'UTC',ts.f),
+       'id',p.id,'name',p.name,'type',p.type,'icon',p.icon,'description',p.description,
+       'customTelemetryTags',p."customTelemetryTags",'creatorId',p."creatorId")))
+   FROM shared_workflow s JOIN project p ON p.id=s."projectId" WHERE s."workflowId"=w.id),'[]'::json),
+ 'versionMetadata',CASE WHEN h."versionId" IS NULL THEN NULL ELSE json_build_object('name',h.name,'description',h.description) END
+)::text, E'\t\n\r', '   ')
+FROM workflow_entity w CROSS JOIN ts
+LEFT JOIN workflow_history h ON h."workflowId"=w.id AND h."versionId"=w."versionId";
+\endif
+EXPORTSQL
+}
+
+# Fails on a SQL error, a changed schema, no workflows or a wrong file count.
+# The files stay under WORK, which the exit trap removes.
+# Split in bash, not awk: COS ships mawk in sandbox mode, where `> file` fails.
+sql_export() { # output archive
+  local dir="$${WORK}/sql"
+  mkdir "$${dir}" || return 1
+  workflows_sql |
+    docker exec -i "$${PG_CONTAINER}" psql -X -q -At -v ON_ERROR_STOP=1 -v FETCH_COUNT=100 \
+      -U "${db_user}" -d "${db_name}" |
+    (
+      set -C
+      tab=$'\t'
+      IFS= read -r want || exit 1
+      case "$${want}" in
+        ''|*[!0-9]*) exit 1 ;;
+      esac
+      [ "$${want}" -gt 0 ] || exit 1
+      n=0
+      while IFS= read -r line; do
+        case "$${line}" in
+          *"$${tab}"*) ;;
+          *) exit 1 ;;
+        esac
+        name="$${line%%"$${tab}"*}"
+        body="$${line#*"$${tab}"}"
+        case "$${name}" in
+          ''|.*|*/*) exit 1 ;;
+        esac
+        [ -n "$${body}" ] || exit 1
+        file="$${dir}/$${name}.json"
+        [ ! -e "$${file}" ] || exit 1
+        printf '%s\n' "$${body}" > "$${file}" || exit 1
+        n=$((n + 1))
+      done
+      [ -z "$${line}" ] && [ "$${n}" -eq "$${want}" ] || exit 1
+    ) &&
+    tar czf "$1" -C "$${dir}" .
+}
+
 echo "Starting n8n backup to GCS bucket: $${BACKUP_BUCKET}"
 
 # Compose names the containers n8n-<service>-1; the old "docker exec
@@ -1059,7 +1190,9 @@ DUMP="$${WORK}/backup-$${STAMP}.sql.gz"
 # restore_n8n_db.sh takes the same lock: its half-done databases must not get
 # into the dump.
 exec 9>/run/n8n-db.lock
+LOCKED=1
 if ! flock -w 300 9; then
+  LOCKED=""
   fail "a database restore is running (or flock failed) - no dump"
 elif [ -z "$${PG_CONTAINER}" ]; then
   fail "postgres container is not running"
@@ -1073,18 +1206,26 @@ fi
 
 # 2. Workflows as one JSON file each, also when the dump failed: readable
 #    and importable without a Postgres restore (Runbook 7.2).
-#    This is a second n8n process next to the running one, so it gets a smaller
+#    Read with SQL. If that fails (or a restore holds the database), n8n exports:
+#    a second process next to the running one, so it gets a smaller
 #    heap. n8n 2.50.21 crashes here with 128 MB and works with 160 (2026-12-30).
 WF="$${WORK}/workflows-$${STAMP}.tar.gz"
+EXPORTED=""
 # Looked up after the lock: a restore stops n8n while it holds the lock.
 N8N_CONTAINER=$(container n8n)
 if [ -z "$${N8N_CONTAINER}" ]; then
   fail "n8n container is not running - workflows not exported"
+elif [ -n "$${LOCKED}" ] && sql_export "$${WF}"; then
+  EXPORTED="SQL"
 elif ! docker exec -u node -e NODE_OPTIONS=--max-old-space-size=256 "$${N8N_CONTAINER}" sh -c \
     'D=$(mktemp -d) && n8n export:workflow --all --separate --output="$D/" >/dev/null && tar czf - -C "$D" .; RC=$?; rm -rf "$D"; exit $RC' \
     > "$${WF}"; then
   fail "n8n export:workflow failed"
 else
+  EXPORTED="n8n CLI"
+fi
+if [ -n "$${EXPORTED}" ]; then
+  echo "Workflows exported via $${EXPORTED}"
   upload "$${WF}" "workflows-$${STAMP}.tar.gz"
 fi
 
@@ -1093,7 +1234,7 @@ if [ -n "$${ERRORS}" ]; then
   exit 1
 fi
 # Real object names: a retried upload has a -retryN name.
-log_result INFO "n8n backup ok: $${UPLOADED}"
+log_result INFO "n8n backup ok: $${UPLOADED} (workflows via $${EXPORTED})"
 BACKUPSCRIPT
 
 chmod +x "/var/lib/docker/compose/n8n/n8n-backup.sh"

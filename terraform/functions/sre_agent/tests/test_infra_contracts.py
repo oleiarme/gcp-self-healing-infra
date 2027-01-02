@@ -596,6 +596,8 @@ def test_n8n_runner_settings_fit_a_slow_small_vm():
     # The defaults (2 s, 30 s) kill a runner that is only slow from swapping.
     assert int(env["N8N_RUNNERS_TASK_ACCEPT_TIMEOUT"]) >= 10
     assert int(env["N8N_RUNNERS_HEARTBEAT_INTERVAL"]) >= 60
+    # n8n 3 stops a Code node after 60 s by default (300 s in n8n 2).
+    assert int(env["N8N_RUNNERS_TASK_TIMEOUT"]) >= 300
     # 966 MB of RAM for all containers: both heaps need a limit. n8n alone used
     # 323 MB of heap with a trivial workflow, so a low limit crashes it.
     assert env["N8N_RUNNERS_MAX_CONCURRENCY"] == "1"

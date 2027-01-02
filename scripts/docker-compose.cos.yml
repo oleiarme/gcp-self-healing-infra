@@ -77,6 +77,9 @@ services:
       # 30 s between heartbeats). A swapping VM can be that slow while healthy.
       N8N_RUNNERS_TASK_ACCEPT_TIMEOUT: 30
       N8N_RUNNERS_HEARTBEAT_INTERVAL: 90
+      # Seconds a Code node may run. n8n 3 lowers the default from 300 to 60, too short
+      # for a VM that swaps.
+      N8N_RUNNERS_TASK_TIMEOUT: 300
       # The VM has 966 MB of RAM for all containers: one Code task at a time, and
       # a heap limit in MB for the runner and for n8n itself. The runner does not
       # inherit NODE_OPTIONS. n8n used up to 323 MB of heap with a trivial workflow
