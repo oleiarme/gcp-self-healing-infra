@@ -94,32 +94,33 @@ def test_workflows_come_from_sql_byte_for_byte(backup):
 
 
 @pytest.mark.parametrize(
-    ("psql_out", "psql_rc"),
+    ("psql_out", "psql_rc", "reason"),
     [
-        ("", 0),  # changed schema: the query prints nothing
-        ("0\n", 0),  # no workflows
-        ("abc\na\t{}\n", 0),  # non-numeric count
-        ("2\na\t{}\n", 2),  # Postgres died half-way
-        ("1\na\t{}\n", 3),  # SQL error with a complete-looking answer
-        ("3\na\t{}\nb\t{}\n", 0),  # fewer files than workflows
-        ("1\na\t{}\nb\t{}\n", 0),  # more files than workflows
-        ("2\na\t{}\na\t{}\n", 0),  # one file would overwrite another
-        ("1\n../escape\t{}\n", 0),  # a name must not leave the folder
-        ("1\na/../../escape\t{}\n", 0),  # slash guard independent of leading dot
-        ("1\n.hidden\t{}\n", 0),  # hidden file skipped by import
-        ("1\n\t{}\n", 0),  # empty name
-        ("1\na\t\n", 0),  # empty body
-        ("1\nno-tab\n", 0),
-        ("1\na\t{}", 0),  # truncated line without trailing newline
-        ("1\na\t{}\nextra", 0),  # trailing partial line after valid rows
+        ("", 0, "no output from psql"),  # changed schema: the query prints nothing
+        ("0\n", 0, "zero workflows"),  # no workflows
+        ("abc\na\t{}\n", 0, "non-numeric row count"),  # non-numeric count
+        ("2\na\t{}\n", 2, "row count mismatch"),  # Postgres died half-way
+        ("1\na\t{}\n", 3, "psql pipeline failed (workflows_sql=0, psql=3)"),  # SQL error with a complete-looking answer
+        ("3\na\t{}\nb\t{}\n", 0, "row count mismatch"),  # fewer files than workflows
+        ("1\na\t{}\nb\t{}\n", 0, "row count mismatch"),  # more files than workflows
+        ("2\na\t{}\na\t{}\n", 0, "duplicate workflow name"),  # one file would overwrite another
+        ("1\n../escape\t{}\n", 0, "unsafe workflow name"),  # a name must not leave the folder
+        ("1\na/../../escape\t{}\n", 0, "unsafe workflow name"),  # slash guard independent of leading dot
+        ("1\n.hidden\t{}\n", 0, "unsafe workflow name"),  # hidden file skipped by import
+        ("1\n\t{}\n", 0, "unsafe workflow name"),  # empty name
+        ("1\na\t\n", 0, "empty workflow body"),  # empty body
+        ("1\nno-tab\n", 0, "missing tab separator"),
+        ("1\na\t{}", 0, "truncated final line"),  # truncated line without trailing newline
+        ("1\na\t{}\nextra", 0, "truncated final line"),  # trailing partial line after valid rows
     ],
 )
-def test_any_doubt_falls_back_to_the_n8n_export(backup, tmp_path, psql_out, psql_rc):
+def test_any_doubt_falls_back_to_the_n8n_export(backup, tmp_path, psql_out, psql_rc, reason):
     proc, archives, log, _ = backup(psql_out, psql_rc=psql_rc)
 
     assert proc.returncode == 0, proc.stderr
     assert [a.read_bytes() for a in archives] == [b"from-cli"]
     assert "(workflows via n8n CLI)" in log
+    assert f"sql_export: {reason}" in proc.stderr
     assert not list(tmp_path.rglob("escape.json"))
 
 
@@ -148,6 +149,17 @@ def test_a_stopped_n8n_is_still_a_failure(backup):
     assert not archives
     assert "psql" not in calls
     assert "n8n container is not running" in log
+
+
+def test_export_sql_allows_upgraded_is_disposable_and_warns_on_mismatch(backup, tmp_path):
+    """Ensure the SQL keeps the upgraded-DB isDisposable:bool filter and warns on schema mismatch."""
+    backup("1\na\t{}\n")
+    sql = (tmp_path / "query.sql").read_text(encoding="utf-8")
+    assert (
+        "AND NOT (table_name = 'workflow_history' AND column_name = 'isDisposable' "
+        "AND udt_schema = 'pg_catalog' AND udt_name = 'bool' AND domain_name IS NULL)"
+    ) in sql
+    assert "\\else\n\\warn sql_export: schema mismatch" in sql
 
 
 def test_export_sql_was_checked_against_the_pinned_n8n():
