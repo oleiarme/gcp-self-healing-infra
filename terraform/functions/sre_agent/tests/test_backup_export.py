@@ -142,4 +142,4 @@ def test_export_sql_was_checked_against_the_pinned_n8n():
     changing this version, compare the SQL archive with `n8n export:workflow
     --all --separate` field by field, and update the SQL in startup_cos.sh."""
     variables = (ROOT / "terraform" / "variables.tf").read_text(encoding="utf-8")
-    assert set(re.findall(r"n8nio/n8n:([\d.]+)@", variables)) == {"2.50.21"}
+    assert set(re.findall(r"n8nio/n8n:([\d.]+)@", variables)) == {"3.7.8"}

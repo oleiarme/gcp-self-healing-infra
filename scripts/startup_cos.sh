@@ -1080,7 +1080,7 @@ SELECT coalesce(string_agg(line, E'\n' ORDER BY line COLLATE "C") = concat_ws(E'
   'shared_workflow createdAt:timestamptz projectId:varchar role:text updatedAt:timestamptz workflowId:varchar',
   'tag_entity createdAt:timestamptz id:varchar name:varchar updatedAt:timestamptz',
   'workflow_entity active:bool activeVersionId:varchar connections:json createdAt:timestamptz description:text id:varchar isArchived:bool meta:json name:varchar nodeGroups:json nodes:json parentFolderId:varchar pinData:json settings:json sourceWorkflowId:varchar staticData:json triggerCount:int4 updatedAt:timestamptz versionCounter:int4 versionId:bpchar',
-  'workflow_history authors:varchar autosaved:bool connections:json createdAt:timestamptz description:text isDisposable:bool name:varchar nodeGroups:json nodes:json settings:json updatedAt:timestamptz versionId:varchar workflowId:varchar',
+  'workflow_history authors:varchar autosaved:bool connections:json createdAt:timestamptz description:text name:varchar nodeGroups:json nodes:json settings:json updatedAt:timestamptz versionId:varchar workflowId:varchar',
   'workflows_tags tagId:varchar workflowId:varchar'), false) AS known
 FROM (SELECT table_name || ' ' || string_agg(column_name || ':' || udt_name, ' ' ORDER BY column_name COLLATE "C") AS line
       FROM information_schema.columns
