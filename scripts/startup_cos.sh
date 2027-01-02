@@ -364,6 +364,9 @@ services:
       # 30 s between heartbeats). A swapping VM can be that slow while healthy.
       N8N_RUNNERS_TASK_ACCEPT_TIMEOUT: 30
       N8N_RUNNERS_HEARTBEAT_INTERVAL: 90
+      # Seconds a Code node may run. n8n 3 lowers the default from 300 to 60, too short
+      # for a VM that swaps.
+      N8N_RUNNERS_TASK_TIMEOUT: 300
       # The VM has 966 MB of RAM for all containers: one Code task at a time, and
       # a heap limit in MB for the runner and for n8n itself. The runner does not
       # inherit NODE_OPTIONS. n8n used up to 323 MB of heap with a trivial workflow
@@ -729,11 +732,32 @@ EOF
 # ==========================================
 cd "$COMPOSE_DIR"
 
+# True if reference $1 names exact content: a digest, or an Artifact Registry
+# mirror tag ending in the first 8 hex digits of the digest of its source $2.
+is_pinned() {
+  local digest="$${2##*@sha256:}"
+  [[ "$1" =~ @sha256:[0-9a-f]{64}$ ]] && return 0
+  [[ "$digest" =~ ^[0-9a-f]{64}$ && "$1" == *"-$${digest:0:8}" ]]
+}
+
 pull_image() {
   local name="$1"
   local primary="$2"
   local fallback="$3"
   local timeout_sec="$4"
+  # The standby pool keeps the boot disk, so the image is usually there. A
+  # pinned one cannot be stale: use it without asking the registry, which
+  # may be down or hanging. The fallback is the same content as the primary.
+  if is_pinned "$primary" "$fallback"; then
+    local ref
+    for ref in "$primary" "$fallback"; do
+      if is_pinned "$ref" "$fallback" && docker image inspect "$ref" >/dev/null 2>&1; then
+        log_step "Using local $name ($ref)"
+        PULLED_IMAGE="$ref"
+        return 0
+      fi
+    done
+  fi
   log_step "Pulling $name ($primary)"
   # Up to 3 attempts: one transient AR error must not drop us to Docker Hub.
   # A timeout (exit 124) is not retried: 3 x 1800 s for n8n would outlast
@@ -782,9 +806,16 @@ N8N_TARGET="$PULLED_IMAGE"
 
 SIDECAR_TARGET="${healthz_sidecar_ar_image}"
 log_step "Pulling healthz-sidecar ($SIDECAR_TARGET)"
+# The sidecar tag is pushed again on every deploy, so always ask the registry.
+# If that fails, a local copy under a source-hash tag (deploy.yml) is the same
+# source version; "latest" may be old, so it is rebuilt.
 if ! timeout 600 docker pull "$SIDECAR_TARGET"; then
-  echo "⚠️ AR pull failed for healthz-sidecar → building locally..."
-  docker build -t "$SIDECAR_TARGET" "$COMPOSE_DIR/healthz-sidecar"
+  if [[ "$SIDECAR_TARGET" =~ :[0-9a-f]{12}$ ]] && docker image inspect "$SIDECAR_TARGET" >/dev/null 2>&1; then
+    echo "⚠️ AR pull failed for healthz-sidecar → using the local copy"
+  else
+    echo "⚠️ AR pull failed for healthz-sidecar → building locally..."
+    docker build -t "$SIDECAR_TARGET" "$COMPOSE_DIR/healthz-sidecar"
+  fi
 fi
 
 # ==========================================
