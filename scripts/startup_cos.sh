@@ -1091,6 +1091,9 @@ FROM (SELECT table_name || ' ' || string_agg(column_name || ':' || udt_name, ' '
       FROM information_schema.columns
       WHERE table_schema = current_schema()
         AND table_name IN ('project', 'shared_workflow', 'tag_entity', 'workflow_entity', 'workflow_history', 'workflows_tags')
+        -- Databases upgraded from n8n 2.x keep workflow_history.isDisposable;
+        -- fresh 3.7.8 installs omit it, and export:workflow never reads it.
+        AND NOT (table_name = 'workflow_history' AND column_name = 'isDisposable' AND udt_schema = 'pg_catalog' AND udt_name = 'bool' AND domain_name IS NULL)
       GROUP BY table_name) t \gset
 \if :known
 -- First line: how many files must follow. Then: file name, tab, JSON.
@@ -1130,6 +1133,8 @@ SELECT CASE WHEN w.id ~ '^[.]|[/\\[:cntrl:]]'
 )::text, E'\t\n\r', '   ')
 FROM workflow_entity w CROSS JOIN ts
 LEFT JOIN workflow_history h ON h."workflowId"=w.id AND h."versionId"=w."versionId";
+\else
+\warn sql_export: schema mismatch, falling back to n8n CLI
 \endif
 EXPORTSQL
 }
@@ -1139,38 +1144,51 @@ EXPORTSQL
 # Split in bash, not awk: COS ships mawk in sandbox mode, where `> file` fails.
 sql_export() { # output archive
   local dir="$${WORK}/sql"
+  local ps
   mkdir "$${dir}" || return 1
   workflows_sql |
     docker exec -i "$${PG_CONTAINER}" psql -X -q -At -v ON_ERROR_STOP=1 -v FETCH_COUNT=100 \
       -U "${db_user}" -d "${db_name}" |
     (
+      fail_sql() { echo "sql_export: $1" >&2; exit 1; }
       set -C
       tab=$'\t'
-      IFS= read -r want || exit 1
+      IFS= read -r want || fail_sql "no output from psql"
       case "$${want}" in
-        ''|*[!0-9]*) exit 1 ;;
+        ''|*[!0-9]*) fail_sql "non-numeric row count" ;;
       esac
-      [ "$${want}" -gt 0 ] || exit 1
+      [ "$${want}" -gt 0 ] || fail_sql "zero workflows"
       n=0
       while IFS= read -r line; do
         case "$${line}" in
           *"$${tab}"*) ;;
-          *) exit 1 ;;
+          *) fail_sql "missing tab separator" ;;
         esac
         name="$${line%%"$${tab}"*}"
         body="$${line#*"$${tab}"}"
         case "$${name}" in
-          ''|.*|*/*) exit 1 ;;
+          ''|.*|*/*) fail_sql "unsafe workflow name" ;;
         esac
-        [ -n "$${body}" ] || exit 1
+        [ -n "$${body}" ] || fail_sql "empty workflow body"
         file="$${dir}/$${name}.json"
-        [ ! -e "$${file}" ] || exit 1
-        printf '%s\n' "$${body}" > "$${file}" || exit 1
+        [ ! -e "$${file}" ] || fail_sql "duplicate workflow name"
+        printf '%s\n' "$${body}" > "$${file}" || fail_sql "failed to write workflow file"
         n=$((n + 1))
       done
-      [ -z "$${line}" ] && [ "$${n}" -eq "$${want}" ] || exit 1
-    ) &&
-    tar czf "$1" -C "$${dir}" .
+      [ -z "$${line}" ] || fail_sql "truncated final line"
+      [ "$${n}" -eq "$${want}" ] || fail_sql "row count mismatch ($${n} != $${want})"
+    )
+  ps=("$${PIPESTATUS[@]}")
+  if [ "$${ps[2]}" -ne 0 ]; then
+    return 1
+  elif [ "$${ps[0]}" -ne 0 ] || [ "$${ps[1]}" -ne 0 ]; then
+    echo "sql_export: psql pipeline failed (workflows_sql=$${ps[0]}, psql=$${ps[1]})" >&2
+    return 1
+  fi
+  if ! tar czf "$1" -C "$${dir}" .; then
+    echo "sql_export: tar failed" >&2
+    return 1
+  fi
 }
 
 echo "Starting n8n backup to GCS bucket: $${BACKUP_BUCKET}"
