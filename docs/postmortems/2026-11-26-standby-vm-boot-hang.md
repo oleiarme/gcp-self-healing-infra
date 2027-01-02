@@ -85,7 +85,7 @@ A docs-only push (#127) ran `deploy.yml`. Terraform resolved the COS image by fa
 | 1 | Start the VM at 08:30 Lisbon with Cloud Scheduler (PATCH `targetSize=1, targetStoppedSize=0`) instead of GitHub cron | @oleiarme | P2 | #128 (done) | 2026-11-26 |
 | 2 | Pin the COS image by name (`var.cos_image`); deploy starts a stopped VM before a template change and stops it again only after `/healthz` 200 (19:00–07:59 Lisbon); scheduled Stop VM skips a VM < 40 min old or with a MIG action in progress | @oleiarme | P1 | #130 (done) | 2026-11-26 |
 | 3 | postgres `restart: "no"` so Docker cannot start it before the data disk is mounted | @oleiarme | P2 | #129 (done) | 2026-11-26 |
-| 4 | Exercise the guarded path (template change while the VM is stopped) on the next deliberate `cos_image` bump, at night, and record the result here | @oleiarme | P3 | — | next COS bump |
+| 4 | Exercise the guarded path (template change while the VM is stopped) on the next deliberate `cos_image` bump, at night, and record the result here. Result: the guard ran twice on the night of 2026-12-21 with the VM stopped (#198, #197; template change from the n8n image, not from `cos_image`). Both times it started the VM, let the MIG recreate it, got `/healthz` 200 and then stopped it; the 08:30 start on 2026-12-22 worked. The COS bump itself (#201, 2026-12-29) was deployed in the day with the VM running, so it did not use the guard | @oleiarme | P3 | #197, #198 (done) | 2026-12-22 |
 | 5 | Find the cause of the auto-heal recreate at 2026-11-26 01:08 UTC | @oleiarme | P3 | #178, #181 (done: most likely the tunnel, see §4 item 6) | 2026-12-29 |
 | 6 | Decide a COS bump cadence (security fixes now need a manual `cos_image` change) | @oleiarme | P3 | — | 2026-12-31 |
 
