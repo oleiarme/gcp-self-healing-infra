@@ -1059,12 +1059,14 @@ FROM (SELECT table_name || ' ' || string_agg(column_name || ':' || udt_name, ' '
 \if :known
 -- First line: how many files must follow. Then: file name, tab, JSON.
 SELECT count(*) FROM workflow_entity;
--- An id with a slash or a control character must not become a path.
+-- An id with a slash, backslash (the import reads it as a slash) or control
+-- character must not become a path, and one
+-- with a leading dot would give a hidden file, which the import skips.
 -- translate(): JSON allows no raw tab or line break inside a string, so only
 -- the spacing of stored json columns changes.
 WITH ts AS (SELECT 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'::text f)
-SELECT CASE WHEN w.id ~ '[/[:cntrl:]]'
-    THEN regexp_replace(w.id, '[/[:cntrl:]]', '_', 'g') || '~' || md5(w.id)
+SELECT CASE WHEN w.id ~ '^[.]|[/\\[:cntrl:]]'
+    THEN regexp_replace(w.id, '^[.]|[/\\[:cntrl:]]', '_', 'g') || '~' || md5(w.id)
     ELSE w.id END || E'\t' || translate(json_build_object(
  'updatedAt',to_char(w."updatedAt" AT TIME ZONE 'UTC',ts.f),
  'createdAt',to_char(w."createdAt" AT TIME ZONE 'UTC',ts.f),
