@@ -482,10 +482,10 @@ If a step fails, fix the reason and run the same step again. After a failed
 `swap` n8n can be stopped: it starts when `swap` succeeds.
 
 **4. Turn autohealing on again**, but not too early, or the MIG recreates the VM.
-First wait until Docker shows n8n as `healthy`:
+First wait until n8n answers (`docker ps` shows `healthy` up to 2 minutes later):
 
 ```bash
-vm "sudo docker ps"
+vm "curl -sf http://127.0.0.1:5678/healthz"
 ```
 
 Then wait until the MIG shows `HEALTHY` and `NONE`, about 2 minutes later. This

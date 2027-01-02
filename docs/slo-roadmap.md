@@ -72,7 +72,7 @@ In addition:
 2. **In-cluster liveness** — GCP HTTP health check polls `/healthz` on the
    VM every 10s (timeout 5s). 2 successes → healthy, 5 failures → unhealthy.
 3. **Docker container healthcheck** — the `n8n` container self-reports health
-   every 10s after a 420s `start_period` (DB migrations grace window).
+   every 120s (status for `docker ps` only) after a 420s `start_period`.
 4. **MIG auto-healing** — unhealthy status triggers VM replacement.
    `initial_delay_sec = 600s` lets `startup.sh` (apt + docker pull + DB
    migrations) reach `/healthz` OK before any replacement timer starts.
