@@ -2,7 +2,8 @@
 
 Why: the SQL names n8n's columns, so an upgrade, a dead Postgres or a short
 answer has to end in the slower `n8n export:workflow`, not in a partial archive.
-`docker` and `curl` are replaced by stubs; awk, tar and flock are real.
+`docker`, `curl` and `awk` are replaced by stubs (COS runs mawk in sandbox mode,
+where `> file` fails); bash, tar and flock are real.
 """
 
 import os
@@ -39,6 +40,10 @@ if [ -n "$file" ]; then cp "$file" "$T/up/${url##*name=}"; printf 200
 elif [ -n "$data" ]; then echo "$data" >> "$T/log"
 else echo '{"access_token":"t"}'; fi
 """
+AWK = r"""#!/bin/bash
+echo "awk: run time error: redirection not allowed in sandbox mode" >&2
+exit 2
+"""
 
 
 @pytest.fixture
@@ -50,7 +55,7 @@ def backup(tmp_path):
     # Do not wait five minutes for a lock the test holds.
     body = body.replace("flock -w 300 9", "flock -n 9")
     (tmp_path / "backup.sh").write_text(body, encoding="utf-8")
-    for name, stub in (("docker", DOCKER), ("curl", CURL)):
+    for name, stub in (("docker", DOCKER), ("curl", CURL), ("awk", AWK)):
         (tmp_path / name).write_text(stub, encoding="utf-8")
         (tmp_path / name).chmod(0o755)
     (tmp_path / "up").mkdir()
@@ -93,12 +98,20 @@ def test_workflows_come_from_sql_byte_for_byte(backup):
     [
         ("", 0),  # changed schema: the query prints nothing
         ("0\n", 0),  # no workflows
+        ("abc\na\t{}\n", 0),  # non-numeric count
         ("2\na\t{}\n", 2),  # Postgres died half-way
         ("1\na\t{}\n", 3),  # SQL error with a complete-looking answer
         ("3\na\t{}\nb\t{}\n", 0),  # fewer files than workflows
+        ("1\na\t{}\nb\t{}\n", 0),  # more files than workflows
         ("2\na\t{}\na\t{}\n", 0),  # one file would overwrite another
         ("1\n../escape\t{}\n", 0),  # a name must not leave the folder
+        ("1\na/../../escape\t{}\n", 0),  # slash guard independent of leading dot
+        ("1\n.hidden\t{}\n", 0),  # hidden file skipped by import
+        ("1\n\t{}\n", 0),  # empty name
+        ("1\na\t\n", 0),  # empty body
         ("1\nno-tab\n", 0),
+        ("1\na\t{}", 0),  # truncated line without trailing newline
+        ("1\na\t{}\nextra", 0),  # trailing partial line after valid rows
     ],
 )
 def test_any_doubt_falls_back_to_the_n8n_export(backup, tmp_path, psql_out, psql_rc):

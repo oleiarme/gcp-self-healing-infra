@@ -1131,21 +1131,40 @@ EXPORTSQL
 
 # Fails on a SQL error, a changed schema, no workflows or a wrong file count.
 # The files stay under WORK, which the exit trap removes.
+# Split in bash, not awk: COS ships mawk in sandbox mode, where `> file` fails.
 sql_export() { # output archive
   local dir="$${WORK}/sql"
   mkdir "$${dir}" || return 1
   workflows_sql |
     docker exec -i "$${PG_CONTAINER}" psql -X -q -At -v ON_ERROR_STOP=1 -v FETCH_COUNT=100 \
       -U "${db_user}" -d "${db_name}" |
-    awk -v dir="$${dir}" '
-      NR == 1 { want = $0; next }
-      { tab = index($0, "\t"); name = substr($0, 1, tab - 1)
-        if (tab < 2 || index(name, "/") || name in seen) { bad = 1; exit }
-        seen[name] = 1; file = dir "/" name ".json"
-        print substr($0, tab + 1) > file
-        if (close(file) != 0) { bad = 1; exit }
-        n++ }
-      END { if (bad || !n || n != want) exit 1 }' &&
+    (
+      set -C
+      tab=$'\t'
+      IFS= read -r want || exit 1
+      case "$${want}" in
+        ''|*[!0-9]*) exit 1 ;;
+      esac
+      [ "$${want}" -gt 0 ] || exit 1
+      n=0
+      while IFS= read -r line; do
+        case "$${line}" in
+          *"$${tab}"*) ;;
+          *) exit 1 ;;
+        esac
+        name="$${line%%"$${tab}"*}"
+        body="$${line#*"$${tab}"}"
+        case "$${name}" in
+          ''|.*|*/*) exit 1 ;;
+        esac
+        [ -n "$${body}" ] || exit 1
+        file="$${dir}/$${name}.json"
+        [ ! -e "$${file}" ] || exit 1
+        printf '%s\n' "$${body}" > "$${file}" || exit 1
+        n=$((n + 1))
+      done
+      [ -z "$${line}" ] && [ "$${n}" -eq "$${want}" ] || exit 1
+    ) &&
     tar czf "$1" -C "$${dir}" .
 }
 
